@@ -16,10 +16,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-updater = "2"
 tauri-plugin-global-shortcut = "2"
+# 뉴스 피드를 받아 오는 용도. 업데이터가 이미 같은 reqwest를 쓰므로 새 크레이트가 늘지 않는다.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+# 업데이터와 같은 설정이라 이것도 새로 컴파일되지 않는다. TLS 제공자로 ring을 직접 설치하는 데 쓴다.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(windows)'.dependencies]
 # windows와 webview2-com은 Tauri(wry)가 쓰는 것과 같은 버전이어야 웹뷰 객체를 그대로 다룰 수 있다.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Media_Control", "Foundation"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Media_Control", "Foundation"] }
 # windows가 쓰는 async 타입(IAsyncOperation 등)이 이 크레이트에 있다. 잠금 파일의 버전과 같다.
 windows-future = "0.3"
 webview2-com = "0.39"

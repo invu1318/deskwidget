@@ -108,8 +108,8 @@
   const addItem = (w, f) =>
     setOption(w, f.key, [...(optionsOf(w)[f.key] ?? []), Object.fromEntries(f.item.map((sub) => [sub.key, sub.default ?? '']))]);
 
-  async function pickAny(onchange) {
-    const path = await open({ multiple: false });
+  async function pickAny(onchange, directory = false) {
+    const path = await open({ multiple: false, directory });
     if (path) onchange(path);
   }
   const KIND_NOTE = {
@@ -161,8 +161,8 @@
     <input class="field" type="date" aria-label={f.label} {value} onchange={(e) => onchange(e.currentTarget.value)} />
   {:else}
     <input class="field grow" placeholder={f.placeholder ?? ''} aria-label={f.label} {value} onchange={(e) => onchange(e.currentTarget.value)} />
-    {#if f.type === 'file'}
-      <button class="btn" onclick={() => pickAny(onchange)}>찾기</button>
+    {#if f.type === 'file' || f.type === 'folder'}
+      <button class="btn" onclick={() => pickAny(onchange, f.type === 'folder')}>찾기</button>
     {/if}
   {/if}
 {/snippet}

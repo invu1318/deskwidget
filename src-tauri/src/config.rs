@@ -24,6 +24,14 @@ pub enum WidgetKind {
     System,
     Launcher,
     Media,
+    AirQuality,
+    Sun,
+    Habit,
+    Network,
+    RecycleBin,
+    Volume,
+    RecentFiles,
+    News,
 }
 
 impl WidgetKind {
@@ -39,6 +47,14 @@ impl WidgetKind {
             Self::System => "PC 상태",
             Self::Launcher => "바로가기",
             Self::Media => "지금 재생 중",
+            Self::AirQuality => "미세먼지",
+            Self::Sun => "일출·일몰",
+            Self::Habit => "습관 체크",
+            Self::Network => "네트워크 속도",
+            Self::RecycleBin => "휴지통",
+            Self::Volume => "음량",
+            Self::RecentFiles => "최근 파일",
+            Self::News => "뉴스",
             _ => return None,
         })
     }

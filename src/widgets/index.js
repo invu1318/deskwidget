@@ -7,7 +7,7 @@
 //   defaults  options의 기본값
 //   fields    설정창이 그릴 입력 칸 목록. 각 칸은 { key, label, type, ... }
 //             type: 'text' | 'number'(min,max) | 'select'(options: [[값, 표시]], 값은 문자열)
-//                 | 'toggle' | 'date'(값 'YYYY-MM-DD') | 'file'(경로 + 찾기 버튼)
+//                 | 'toggle' | 'date'(값 'YYYY-MM-DD') | 'file'(경로 + 찾기 버튼) | 'folder'(폴더 경로 + 찾기 버튼)
 //                 | 'list'(item: [칸...], addLabel) — 값은 객체 배열이고 item 칸은 list를 뺀 나머지 type
 //             공통 선택 항목: placeholder, hint, default(list item 칸의 새 항목 기본값)
 //   css       이 위젯의 스타일. 선택자는 반드시 `.k-<kind>`로 시작한다.

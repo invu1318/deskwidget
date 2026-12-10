@@ -1,12 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod com;
 mod config;
 mod desktop;
 mod launcher;
 mod media_session;
 mod menu;
+mod network;
+mod news;
+mod recentfiles;
+mod recyclebin;
 mod system_stats;
+mod units;
 mod updater;
+mod volume;
 mod widgets;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -95,6 +102,15 @@ fn main() {
             launcher::open_target,
             media_session::get_media_info,
             media_session::media_control,
+            network::get_network_speed,
+            recyclebin::get_recycle_bin,
+            recyclebin::empty_recycle_bin,
+            volume::get_volume,
+            volume::set_volume,
+            volume::set_muted,
+            recentfiles::list_recent_files,
+            news::fetch_feed,
+            news::open_url,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
