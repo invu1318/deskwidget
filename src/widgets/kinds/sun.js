@@ -82,10 +82,10 @@ export default {
     .k-sun .slot { display: flex; flex-direction: column; gap: 1cqmin; }
     .k-sun .slot.set { text-align: right; }
     .k-sun .cap { font-size: 4.8cqmin; color: var(--muted); }
-    .k-sun .time { font-size: 13.5cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; }
+    .k-sun .time { font-size: 13.5cqmin; font-weight: 200; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
     .k-sun .slot.rise .time { color: var(--accent); }
-    .k-sun .bar { position: relative; height: 1.5cqmin; min-height: 3px; background: var(--raised); border-radius: 99px; overflow: hidden; }
-    .k-sun .fill { height: 100%; background: var(--accent); border-radius: 99px; }
+    .k-sun .bar { position: relative; height: 2cqmin; min-height: 4px; background: var(--bar-bg); border-radius: 99px; overflow: hidden; }
+    .k-sun .fill { height: 100%; background: var(--accent); border-radius: 99px; box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent); }
     .k-sun .len { display: flex; align-items: baseline; justify-content: space-between; font-size: 5cqmin; }
     .k-sun .len span { color: var(--muted); }
     .k-sun .len strong { font-weight: 500; font-variant-numeric: tabular-nums; }

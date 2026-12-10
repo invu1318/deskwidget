@@ -3,28 +3,62 @@
   <head>
     <meta charset="UTF-8" />
     <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; font-family: 'Segoe UI', sans-serif; }
-      #frame {
-        position: absolute; inset: 0; box-sizing: border-box;
-        border: 2px solid #f5a524; background: rgba(245, 165, 36, 0.14); cursor: move;
+      :root {
+        color-scheme: dark;
+        --accent: #f5a524;
+        --text: #f4f5f7;
       }
-      body.locked #frame { border-color: #a9b0bc; background: rgba(52, 57, 69, 0.4); cursor: not-allowed; }
+      html, body {
+        margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none;
+        font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', sans-serif;
+      }
+      #frame {
+        position: absolute; inset: 0; box-sizing: border-box; border-radius: var(--r, 0px);
+        border: 2px solid var(--accent);
+        background: linear-gradient(145deg, rgba(245, 165, 36, 0.22), rgba(245, 165, 36, 0.10) 55%, rgba(255, 255, 255, 0.06));
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(245, 165, 36, 0.25);
+        cursor: move;
+      }
+      body.locked #frame {
+        border-color: rgba(240, 242, 246, 0.52);
+        background: linear-gradient(145deg, rgba(32, 36, 46, 0.48), rgba(18, 20, 26, 0.36));
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        cursor: not-allowed;
+      }
       #name {
-        position: absolute; top: 8px; left: 8px; padding: 3px 9px; border-radius: 6px;
-        background: rgba(20, 22, 26, 0.9); color: #eef0f3; font-size: 12px; font-weight: 600; pointer-events: none;
+        position: absolute; top: 10px; left: calc(18px + min(var(--r, 0px), 32px) * 0.28); padding: 4px 12px; border-radius: 99px;
+        background: rgba(18, 20, 26, 0.86); color: var(--text);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 4px 12px rgba(0, 0, 0, 0.32);
+        font-size: 12px; font-weight: 600; pointer-events: none;
       }
       [data-dir] { position: absolute; }
       body.locked [data-dir] { display: none; }
-      [data-dir='North'] { top: 0; left: 12px; right: 12px; height: 8px; cursor: n-resize; }
-      [data-dir='South'] { bottom: 0; left: 12px; right: 12px; height: 8px; cursor: s-resize; }
-      [data-dir='West'] { left: 0; top: 12px; bottom: 12px; width: 8px; cursor: w-resize; }
-      [data-dir='East'] { right: 0; top: 12px; bottom: 12px; width: 8px; cursor: e-resize; }
-      [data-dir$='West'][data-dir^='North'], [data-dir$='East'][data-dir^='South'] { width: 14px; height: 14px; background: #f5a524; }
-      [data-dir$='East'][data-dir^='North'], [data-dir$='West'][data-dir^='South'] { width: 14px; height: 14px; background: #f5a524; }
+      [data-dir='North'] { top: 0; left: 14px; right: 14px; height: 8px; cursor: n-resize; }
+      [data-dir='South'] { bottom: 0; left: 14px; right: 14px; height: 8px; cursor: s-resize; }
+      [data-dir='West'] { left: 0; top: 14px; bottom: 14px; width: 8px; cursor: w-resize; }
+      [data-dir='East'] { right: 0; top: 14px; bottom: 14px; width: 8px; cursor: e-resize; }
+      [data-dir$='West'][data-dir^='North'], [data-dir$='East'][data-dir^='South'],
+      [data-dir$='East'][data-dir^='North'], [data-dir$='West'][data-dir^='South'] {
+        width: 16px; height: 16px;
+      }
+      [data-dir$='West'][data-dir^='North']::after, [data-dir$='East'][data-dir^='South']::after,
+      [data-dir$='East'][data-dir^='North']::after, [data-dir$='West'][data-dir^='South']::after {
+        content: ''; position: absolute; width: 10px; height: 10px; border-radius: 99px;
+        background: var(--accent);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 4px rgba(0, 0, 0, 0.4);
+      }
       [data-dir='NorthWest'] { top: 0; left: 0; cursor: nw-resize; }
+      [data-dir='NorthWest']::after { top: calc(3px + min(var(--r, 0px), 32px) * 0.28); left: calc(3px + min(var(--r, 0px), 32px) * 0.28); }
       [data-dir='NorthEast'] { top: 0; right: 0; cursor: ne-resize; }
+      [data-dir='NorthEast']::after { top: calc(3px + min(var(--r, 0px), 32px) * 0.28); right: calc(3px + min(var(--r, 0px), 32px) * 0.28); }
       [data-dir='SouthWest'] { bottom: 0; left: 0; cursor: sw-resize; }
+      [data-dir='SouthWest']::after { bottom: calc(3px + min(var(--r, 0px), 32px) * 0.28); left: calc(3px + min(var(--r, 0px), 32px) * 0.28); }
       [data-dir='SouthEast'] { bottom: 0; right: 0; cursor: se-resize; }
+      [data-dir='SouthEast']::after { bottom: calc(3px + min(var(--r, 0px), 32px) * 0.28); right: calc(3px + min(var(--r, 0px), 32px) * 0.28); }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { transition: none !important; animation: none !important; }
+      }
     </style>
   </head>
   <body>

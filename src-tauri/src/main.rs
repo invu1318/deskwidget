@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backdrop;
 mod com;
 mod config;
 mod desktop;
@@ -124,6 +125,8 @@ fn main() {
             }
             app.manage(AppState::new(config));
             build_tray(&handle)?;
+            let refresher = handle.clone();
+            backdrop::watch(move || widgets::refresh_backdrops(&refresher));
             // 위젯이 없어도 설정창을 띄우지 않고 트레이에서만 시작한다.
             widgets::restore_all(&handle);
 

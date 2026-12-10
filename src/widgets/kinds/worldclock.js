@@ -58,14 +58,13 @@ export default {
     },
   ],
   css: `
-    .k-worldclock { display: flex; flex-direction: column; justify-content: space-evenly; padding: 4cqmin 7cqmin; }
-    .k-worldclock .row { display: flex; align-items: baseline; gap: 3cqmin; min-height: 0; }
-    .k-worldclock .row { --size: min(11cqmin, calc(62cqh / var(--n, 3))); line-height: 1.3; }
-    .k-worldclock .name { flex: 1; min-width: 0; font-size: calc(var(--size) * 0.55); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .k-worldclock { display: flex; flex-direction: column; justify-content: space-evenly; padding: 5cqmin 7cqmin; }
+    .k-worldclock .row { display: flex; align-items: baseline; gap: 3cqmin; min-height: 0; --size: min(11cqmin, calc(62cqh / var(--n, 3))); line-height: 1.3; }
+    .k-worldclock .name { flex: 1; min-width: 0; font-size: calc(var(--size) * 0.54); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .k-worldclock .diff { font-size: calc(var(--size) * 0.36); color: var(--muted); }
-    .k-worldclock .time { font-size: var(--size); font-weight: 200; font-variant-numeric: tabular-nums; }
+    .k-worldclock .time { font-size: var(--size); font-weight: 200; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
     .k-worldclock .row:first-child .time { color: var(--accent); }
-    .k-worldclock .empty { color: var(--muted); font-size: 6cqmin; text-align: center; }
+    .k-worldclock .empty { color: var(--muted); font-size: 5.6cqmin; text-align: center; }
   `,
   mount(root, ctx) {
     const cities = Array.isArray(ctx.options.cities) ? ctx.options.cities : [];

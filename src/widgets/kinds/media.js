@@ -17,15 +17,23 @@ export default {
   css: `
     .k-media { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5cqmin; padding: 6cqmin 8cqmin; text-align: center; }
     .k-media .info { width: 100%; min-width: 0; }
-    .k-media .title { font-size: 8cqmin; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .k-media .title { font-size: 8cqmin; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .k-media .artist { font-size: 5.4cqmin; color: var(--muted); margin-top: 1cqmin; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .k-media .ctl { display: flex; align-items: center; gap: 6cqmin; }
-    .k-media button { display: flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--text); cursor: pointer; width: 12cqmin; height: 12cqmin; border-radius: 50%; padding: 0; }
-    .k-media button svg { width: 55%; height: 55%; }
-    .k-media button:hover { background: var(--raised); }
-    .k-media .pp { background: var(--accent); color: var(--on-accent); width: 16cqmin; height: 16cqmin; }
-    .k-media .pp:hover { background: var(--accent); filter: brightness(1.1); }
-    .k-media .idle { color: var(--muted); font-size: 5.6cqmin; }
+    .k-media .ctl { display: flex; align-items: center; gap: 5cqmin; }
+    .k-media button {
+      display: flex; align-items: center; justify-content: center;
+      border: 1px solid var(--line-strong); background: var(--raised); box-shadow: var(--pill-hi);
+      color: var(--text); cursor: pointer; width: 13cqmin; height: 13cqmin; border-radius: 99px; padding: 0;
+      transition: background 0.15s, filter 0.15s;
+    }
+    .k-media button svg { width: 52%; height: 52%; }
+    .k-media button:hover { background: var(--raised-hover); }
+    .k-media .pp {
+      background: var(--accent); border-color: transparent; color: var(--on-accent);
+      box-shadow: var(--accent-glow); width: 16.5cqmin; height: 16.5cqmin;
+    }
+    .k-media .pp:hover { background: var(--accent); filter: brightness(1.08); }
+    .k-media .idle { color: var(--muted); font-size: 5.6cqmin; font-weight: 400; }
     .k-media.none .ctl { display: none; }
   `,
   mount(root, ctx) {

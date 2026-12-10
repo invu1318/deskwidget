@@ -3,6 +3,32 @@
   <head>
     <meta charset="UTF-8" />
     <style>
+      :root {
+        color-scheme: dark;
+        --accent: #f5a524;
+        --on-accent: #1a1300;
+        --text: #f4f5f7;
+        --muted: rgba(244, 246, 250, 0.78);
+        --danger: #ff8a80;
+        --raised: rgba(255, 255, 255, 0.10);
+        --raised-hover: rgba(255, 255, 255, 0.18);
+        --field-bg: rgba(255, 255, 255, 0.08);
+        --line: rgba(255, 255, 255, 0.14);
+        --line-strong: rgba(255, 255, 255, 0.22);
+        --bar-bg: rgba(255, 255, 255, 0.14);
+        --glass-edge: rgba(255, 255, 255, 0.22);
+        --glass-hi: rgba(255, 255, 255, 0.42);
+        --glass-lo: rgba(255, 255, 255, 0.06);
+        --glass-spec-1: rgba(255, 255, 255, 0.20);
+        --glass-spec-2: rgba(255, 255, 255, 0.07);
+        --glass-tint: 0.86;
+        --glass-bg: rgba(18, 20, 26, var(--glass-tint));
+        --pill-hi: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        --accent-glow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 14px color-mix(in srgb, var(--accent) 40%, transparent);
+      }
+      html[data-backdrop='blur'] {
+        --glass-tint: 0.56;
+      }
       html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
       body { display: flex; align-items: center; justify-content: center; }
       img, video, canvas { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
@@ -10,37 +36,58 @@
       video { flex: none; background: transparent; }
       img { transition: opacity 0.45s ease; }
       img.fade { opacity: 0; }
+      #clock, #panel {
+        position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: hidden;
+        background: var(--glass-bg); color: var(--text); user-select: none;
+        border: 1px solid var(--glass-edge); border-radius: var(--r, 0px);
+        box-shadow: inset 0 1px 0 var(--glass-hi), inset 0 -1px 0 var(--glass-lo);
+      }
+      #clock::before, #panel::before {
+        content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0;
+        background:
+          radial-gradient(120% 60% at 0% 0%, var(--glass-spec-1), transparent 45%),
+          radial-gradient(80% 40% at 100% 100%, var(--glass-spec-2), transparent 55%);
+      }
+      :where(#clock, #panel) > * { position: relative; z-index: 1; }
       #clock {
-        display: flex; flex-direction: column; align-items: center; justify-content: center;
-        width: 100%; height: 100%; color: #fff; user-select: none;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6vmin;
         font-family: 'Segoe UI Variable Display', 'Segoe UI', 'Malgun Gothic', sans-serif;
-        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 4px 18px rgba(0, 0, 0, 0.45);
+        text-shadow: 0 1px 10px rgba(0, 0, 0, 0.24);
       }
       #face { display: flex; align-items: baseline; line-height: 1; font-variant-numeric: tabular-nums; }
-      #time { font-size: min(24vw, 58vh); font-weight: 300; letter-spacing: -0.02em; }
-      #sec { font-size: min(8vw, 19vh); font-weight: 600; color: #f5a524; margin-left: 0.25em; }
-      #date { font-size: min(5.2vw, 13vh); font-weight: 500; margin-top: 0.5em; opacity: 0.88; letter-spacing: 0.04em; }
+      #time { font-size: min(22vw, 52vh); font-weight: 200; letter-spacing: -0.02em; }
+      #sec { font-size: min(7.5vw, 17vh); font-weight: 600; color: var(--accent); margin-left: 0.25em; }
+      #date { font-size: min(4.8vw, 12vh); font-weight: 400; margin-top: 0.55em; color: var(--muted); letter-spacing: 0.03em; }
       #memo {
-        width: 100%; height: 100%; box-sizing: border-box; padding: 16px 18px; border: none; outline: none; resize: none;
-        background: rgba(20, 22, 26, 0.88); color: #eef0f3; caret-color: #f5a524;
+        width: 100%; height: 100%; box-sizing: border-box; padding: 18px 20px;
+        border: 1px solid var(--glass-edge); border-radius: var(--r, 0px); outline: none; resize: none;
+        background-color: var(--glass-bg);
+        background-image:
+          radial-gradient(120% 60% at 0% 0%, var(--glass-spec-1), transparent 45%),
+          radial-gradient(80% 40% at 100% 100%, var(--glass-spec-2), transparent 55%);
+        box-shadow: inset 0 1px 0 var(--glass-hi), inset 0 -1px 0 var(--glass-lo);
+        color: var(--text); caret-color: var(--accent);
         font: 15px/1.65 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', sans-serif;
       }
+      #memo:focus { border-color: color-mix(in srgb, var(--accent) 55%, var(--glass-edge)); }
       /* 패널 위젯(src/widgets/kinds/*)의 공통 바탕. 크기는 cqw/cqh/cqmin 단위로 창 크기에 맞춘다. */
       #panel {
-        --accent: #f5a524; --on-accent: #1a1300; --text: #eef0f3; --muted: #a9b0bc;
-        --raised: #262a33; --line: #343945; --danger: #ff8a80;
-        width: 100%; height: 100%; box-sizing: border-box; overflow: hidden; container-type: size;
-        background: rgba(20, 22, 26, 0.88); color: var(--text); user-select: none;
-        font: 14px/1.4 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', sans-serif;
+        container-type: size;
+        font: 14px/1.45 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', sans-serif;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
       }
       #panel *, #panel *::before, #panel *::after { box-sizing: border-box; }
       /* :where로 우선순위를 낮춰, 각 위젯의 .k-<종류> 규칙이 글자 크기와 색을 바꿀 수 있게 한다. */
       :where(#panel) :where(button, input) { font: inherit; color: inherit; }
-      #memo::placeholder { color: #a9b0bc; }
-      #memo::selection { background: #f5a524; color: #1a1300; }
-      #memo::-webkit-scrollbar { width: 8px; }
-      #memo::-webkit-scrollbar-thumb { background: #343945; border-radius: 4px; }
+      :where(#panel) :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      #memo::placeholder { color: var(--muted); }
+      #memo::selection { background: var(--accent); color: var(--on-accent); }
+      #memo::-webkit-scrollbar, :where(#panel *)::-webkit-scrollbar { width: 6px; }
+      #memo::-webkit-scrollbar-thumb, :where(#panel *)::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.20); border-radius: 99px; }
       [hidden] { display: none !important; }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { transition: none !important; animation: none !important; }
+      }
     </style>
   </head>
   <body>

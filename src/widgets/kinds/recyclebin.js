@@ -14,12 +14,20 @@ export default {
     .k-recyclebin .count { font-size: 16cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; }
     .k-recyclebin .count small { font-size: 6cqmin; color: var(--muted); margin-left: 1.5cqmin; font-weight: 400; }
     .k-recyclebin .size { font-size: 6cqmin; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .k-recyclebin .actions { display: flex; align-items: center; justify-content: center; gap: 3cqmin; min-height: 11cqmin; }
+    .k-recyclebin .actions { display: flex; align-items: center; justify-content: center; gap: 2.6cqmin; flex-wrap: wrap; min-height: 11cqmin; }
     .k-recyclebin .warn { font-size: 4.6cqmin; color: var(--danger); }
-    .k-recyclebin button { border: 1px solid var(--line); background: var(--raised); color: var(--text); border-radius: 2cqmin; padding: 2cqmin 5cqmin; font-size: 5cqmin; cursor: pointer; white-space: nowrap; }
-    .k-recyclebin button:hover:not(:disabled) { border-color: var(--accent); }
-    .k-recyclebin button:disabled { opacity: 0.45; cursor: default; }
-    .k-recyclebin button.danger { background: var(--danger); border-color: var(--danger); color: var(--on-accent); }
+    .k-recyclebin button {
+      border: 1px solid var(--line-strong); background: var(--raised); box-shadow: var(--pill-hi);
+      color: var(--text); border-radius: 99px; padding: 2cqmin 5.5cqmin; font-size: 5cqmin;
+      cursor: pointer; white-space: nowrap; transition: background 0.15s, border-color 0.15s, filter 0.15s;
+    }
+    .k-recyclebin button:hover:not(:disabled) { background: var(--raised-hover); border-color: rgba(255, 255, 255, 0.34); }
+    .k-recyclebin button:disabled { opacity: 0.42; cursor: default; }
+    .k-recyclebin button.danger {
+      background: var(--danger); border-color: transparent; color: var(--on-accent); font-weight: 600;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40), 0 4px 14px color-mix(in srgb, var(--danger) 35%, transparent);
+    }
+    .k-recyclebin button.danger:hover:not(:disabled) { background: var(--danger); filter: brightness(1.06); }
     .k-recyclebin .status { font-size: 4.6cqmin; color: var(--muted); min-height: 1.4em; }
     .k-recyclebin .status.fail { color: var(--danger); }
     .k-recyclebin .err { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 5.6cqmin; }

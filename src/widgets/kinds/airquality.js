@@ -43,27 +43,28 @@ export default {
     .k-airquality .card {
       --g: var(--muted);
       flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 2cqmin;
-      padding: 3.2cqmin 4.2cqmin; background: var(--raised); border: 1px solid var(--line);
-      border-left: 1.4cqmin solid var(--g); border-radius: 2.2cqmin;
+      padding: 3.2cqmin 4.4cqmin; background: rgba(255, 255, 255, 0.07);
+      border: 1px solid var(--line); border-left: 1.4cqmin solid var(--g); border-radius: 3.8cqmin;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
     }
-    .k-airquality .g-good { --g: #5cb8ff; }
-    .k-airquality .g-normal { --g: #6bd68a; }
+    .k-airquality .g-good { --g: #7cc9ff; }
+    .k-airquality .g-normal { --g: #9ef0b4; }
     .k-airquality .g-bad { --g: var(--accent); }
-    .k-airquality .g-verybad { --g: #ff6b6b; }
+    .k-airquality .g-verybad { --g: #ff8a80; }
     .k-airquality .top { display: flex; align-items: center; justify-content: space-between; gap: 2cqmin; }
     .k-airquality .label { font-size: 5.4cqmin; font-weight: 500; white-space: nowrap; }
     .k-airquality .label small { color: var(--muted); font-size: 4.2cqmin; font-weight: 400; margin-left: 1.4cqmin; }
     .k-airquality .badge {
-      font-size: 4.4cqmin; font-weight: 600; line-height: 1.2; padding: 0.7cqmin 2.2cqmin;
-      border-radius: 99px; color: var(--g); border: 1px solid color-mix(in srgb, var(--g) 55%, transparent);
-      background: color-mix(in srgb, var(--g) 16%, transparent); white-space: nowrap;
+      font-size: 4.4cqmin; font-weight: 600; line-height: 1.2; padding: 0.8cqmin 2.6cqmin;
+      border-radius: 99px; color: var(--g); border: 1px solid color-mix(in srgb, var(--g) 40%, transparent);
+      background: color-mix(in srgb, var(--g) 18%, transparent); white-space: nowrap;
     }
     .k-airquality .mid { display: flex; align-items: baseline; justify-content: space-between; gap: 3cqmin; }
     .k-airquality .num { font-size: 13cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; }
     .k-airquality .unit { font-size: 4.2cqmin; color: var(--muted); margin-left: 1.2cqmin; }
     .k-airquality .segs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.2cqmin; width: 32%; max-width: 28cqmin; }
-    .k-airquality .seg { height: 1.5cqmin; min-height: 3px; border-radius: 99px; background: var(--line); }
-    .k-airquality .seg.on { background: var(--g); }
+    .k-airquality .seg { height: 1.8cqmin; min-height: 4px; border-radius: 99px; background: var(--bar-bg); }
+    .k-airquality .seg.on { background: var(--g); box-shadow: 0 0 8px color-mix(in srgb, var(--g) 45%, transparent); }
     .k-airquality .msg { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 5.6cqmin; line-height: 1.5; }
   `,
   mount(root, ctx) {

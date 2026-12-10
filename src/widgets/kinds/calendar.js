@@ -8,13 +8,17 @@ export default {
   fields: [{ key: 'weekStart', label: '한 주의 시작', type: 'select', options: [['0', '일요일'], ['1', '월요일']] }],
   css: `
     .k-calendar { display: flex; flex-direction: column; padding: 6cqmin 7cqmin; gap: 3cqmin; }
-    .k-calendar .title { font-size: 8cqmin; font-weight: 600; }
-    .k-calendar .title span { color: var(--muted); font-weight: 400; margin-left: 0.4em; }
+    .k-calendar .title { font-size: 7.6cqmin; font-weight: 600; }
+    .k-calendar .title span { color: var(--muted); font-weight: 400; margin-left: 0.4em; font-variant-numeric: tabular-nums; }
     .k-calendar .grid { flex: 1; display: grid; grid-template-columns: repeat(7, 1fr); grid-auto-rows: 1fr; font-size: 5.4cqmin; font-variant-numeric: tabular-nums; }
     .k-calendar .grid > * { display: flex; align-items: center; justify-content: center; }
     .k-calendar .dow { color: var(--muted); font-size: 4.4cqmin; }
     .k-calendar .sun { color: var(--danger); }
-    .k-calendar .today span { background: var(--accent); color: var(--on-accent); font-weight: 700; border-radius: 50%; width: 1.9em; height: 1.9em; display: flex; align-items: center; justify-content: center; }
+    .k-calendar .today span {
+      background: var(--accent); color: var(--on-accent); font-weight: 700; border-radius: 50%;
+      width: 1.9em; height: 1.9em; display: flex; align-items: center; justify-content: center;
+      box-shadow: var(--accent-glow);
+    }
   `,
   mount(root, ctx) {
     const start = Number(ctx.options.weekStart);

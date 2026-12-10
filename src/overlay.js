@@ -6,10 +6,25 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 const id = new URLSearchParams(location.search).get('id');
 const win = getCurrentWindow();
 let locked = false;
+let radius = 0;
+
+// 위젯의 모서리 반지름은 물리 픽셀이라 배율에 맞춰 CSS 픽셀로 바꾼다. 배율이 바뀌면 다시 맞춘다.
+function applyRadius() {
+  document.documentElement.style.setProperty('--r', `${radius / devicePixelRatio}px`);
+}
+
+function watchScale() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+    applyRadius();
+    watchScale();
+  }, { once: true });
+}
 
 async function load() {
   const widget = await invoke('get_widget', { id });
   if (!widget) return;
+  radius = widget.radius;
+  applyRadius();
   locked = widget.locked;
   document.body.classList.toggle('locked', locked);
   document.getElementById('name').textContent = (locked ? '🔒 ' : '') + widget.name;
@@ -35,4 +50,5 @@ document.addEventListener('contextmenu', (event) => {
 listen('widget-updated', (event) => {
   if (event.payload === id) load();
 });
+watchScale();
 load();

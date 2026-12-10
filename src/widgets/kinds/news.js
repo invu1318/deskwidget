@@ -96,17 +96,17 @@ export default {
   ],
   css: `
     .k-news { display: flex; flex-direction: column; overflow: hidden; }
-    .k-news .list { flex: 1; min-height: 0; overflow-y: auto; padding: 2cqmin 3cqmin; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-    .k-news .item { display: block; width: 100%; border: 0; border-radius: 2cqmin; background: none; padding: 2.2cqmin 2.5cqmin; text-align: left; font-size: 5cqmin; line-height: 1.35; }
+    .k-news .list { flex: 1; min-height: 0; overflow-y: auto; padding: 3cqmin 3.5cqmin; display: flex; flex-direction: column; gap: 0.8cqmin; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.20) transparent; }
+    .k-news .item { display: block; width: 100%; border: 0; border-radius: 3.2cqmin; background: none; padding: 2.4cqmin 3cqmin; text-align: left; font-size: 5cqmin; line-height: 1.38; transition: background 0.15s; }
     .k-news button.item { cursor: pointer; }
     .k-news button.item:hover { background: var(--raised); }
-    .k-news .headline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .k-news .meta { margin-top: 0.8cqmin; display: flex; gap: 1.5cqmin; font-size: 3.9cqmin; color: var(--muted); }
+    .k-news .headline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 500; }
+    .k-news .meta { margin-top: 0.9cqmin; display: flex; gap: 1.5cqmin; font-size: 3.9cqmin; color: var(--muted); }
     .k-news .meta .source { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .k-news .meta .when { flex: none; }
+    .k-news .meta .when { flex: none; font-variant-numeric: tabular-nums; }
     .k-news .meta .when:not(:empty)::before { content: '· '; }
     .k-news .item.fail .meta { color: var(--danger); }
-    .k-news .note { flex: none; padding: 1.5cqmin 4cqmin; font-size: 3.8cqmin; color: var(--danger); border-top: 1px solid var(--line); }
+    .k-news .note { flex: none; padding: 1.8cqmin 4.5cqmin; font-size: 3.8cqmin; color: var(--danger); border-top: 1px solid var(--line); }
     .k-news .msg { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 5.6cqmin; line-height: 1.5; padding: 0 6cqmin; white-space: pre-line; }
   `,
   mount(root, ctx) {

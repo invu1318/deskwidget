@@ -15,9 +15,9 @@ export default {
     .k-network { display: flex; flex-direction: column; justify-content: space-evenly; padding: 6cqmin 8cqmin; }
     .k-network .row { display: flex; align-items: baseline; justify-content: space-between; gap: 3cqmin; }
     .k-network .name { color: var(--muted); font-size: 5cqmin; white-space: nowrap; }
-    .k-network .arrow { color: var(--accent); margin-right: 1.5cqmin; }
-    .k-network .val { font-size: 11cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .k-network .unit { font-size: 5cqmin; color: var(--muted); margin-left: 1.5cqmin; }
+    .k-network .arrow { color: var(--accent); margin-right: 1.5cqmin; text-shadow: 0 0 10px color-mix(in srgb, var(--accent) 40%, transparent); }
+    .k-network .val { font-size: 11.5cqmin; font-weight: 200; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .k-network .unit { font-size: 4.8cqmin; color: var(--muted); margin-left: 1.5cqmin; }
     .k-network .err { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 5.6cqmin; }
   `,
   mount(root, ctx) {

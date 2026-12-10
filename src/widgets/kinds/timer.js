@@ -30,15 +30,24 @@ export default {
     { key: 'sound', label: '끝나면 소리 내기', type: 'toggle' },
   ],
   css: `
-    .k-timer { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3cqmin; padding: 6cqmin; }
-    .k-timer .phase { font-size: 7cqmin; font-weight: 600; color: var(--muted); }
+    .k-timer { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3.5cqmin; padding: 6cqmin; }
+    .k-timer .phase { font-size: 6.4cqmin; font-weight: 600; color: var(--muted); }
     .k-timer .phase.focus { color: var(--accent); }
-    .k-timer .time { font-size: 28cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .k-timer .bar { width: 80%; height: 1.6cqmin; background: var(--raised); border-radius: 1cqmin; overflow: hidden; }
-    .k-timer .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+    .k-timer .time { font-size: 27cqmin; font-weight: 200; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .k-timer .bar { width: 82%; height: 2cqmin; min-height: 4px; background: var(--bar-bg); border-radius: 99px; overflow: hidden; }
+    .k-timer .bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 99px; box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent); }
     .k-timer .btns { display: flex; gap: 3cqmin; }
-    .k-timer button { font: inherit; font-size: 5.5cqmin; padding: 1.6cqmin 5cqmin; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 6cqmin; cursor: pointer; }
-    .k-timer button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+    .k-timer button {
+      font: inherit; font-size: 5.2cqmin; padding: 2cqmin 5.5cqmin; color: var(--text);
+      background: var(--raised); border: 1px solid var(--line-strong); border-radius: 99px;
+      box-shadow: var(--pill-hi); cursor: pointer; transition: background 0.15s, filter 0.15s;
+    }
+    .k-timer button:hover { background: var(--raised-hover); }
+    .k-timer button.main {
+      background: var(--accent); border-color: transparent; color: var(--on-accent);
+      font-weight: 600; box-shadow: var(--accent-glow);
+    }
+    .k-timer button.main:hover { background: var(--accent); filter: brightness(1.08); }
   `,
   mount(root, ctx) {
     const mins = (v, d) => Math.max(1, Number(v) || d);

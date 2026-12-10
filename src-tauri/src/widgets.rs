@@ -1,3 +1,4 @@
+use crate::backdrop;
 use crate::config::{self, Config, Layer, Widget, WidgetKind};
 use crate::desktop;
 use std::collections::HashMap;
@@ -20,6 +21,10 @@ const OVERLAY_PREFIX: &str = "overlay-";
 /// (Canvas는 밝은 테마면 흰색, 어두운 테마면 어두운 색이라 글자색과 어긋나지 않는다.)
 const WEB_BACKGROUND_SCRIPT: &str = "(function(){var t=function(e){if(!e)return true;var c=getComputedStyle(e).backgroundColor;return c==='transparent'||c==='rgba(0, 0, 0, 0)';};if(t(document.documentElement)&&t(document.body))document.documentElement.style.setProperty('background-color','Canvas');})();";
 
+/// 페이지가 창 영역과 같은 반지름으로 모서리를 그리도록 `--r`(CSS 픽셀)을 `window.__deskwidgetRadius`(물리 픽셀)에 맞춘다.
+/// 창 영역은 물리 픽셀이라, 배율이 바뀌면(모니터 이동, 배율 설정, 확대) 다시 계산한다.
+const RADIUS_SCRIPT: &str = "(function(){var s=function(){document.documentElement.style.setProperty('--r',(window.__deskwidgetRadius/devicePixelRatio)+'px');};s();if(window.__deskwidgetRadiusWatch)return;window.__deskwidgetRadiusWatch=true;var w=function(){matchMedia('(resolution: '+devicePixelRatio+'dppx)').addEventListener('change',function(){s();w();},{once:true});};w();})();";
+
 pub struct AppState {
     pub config: Mutex<Config>,
     pub edit_mode: Mutex<bool>,
@@ -29,6 +34,10 @@ pub struct AppState {
     media_ratio: Mutex<HashMap<String, f64>>,
     /// 단축키로 모든 위젯을 잠시 숨긴 상태. 저장하지 않는다.
     hidden_all: AtomicBool,
+    /// 위젯 창 → 저장된 위치·크기에 마지막으로 놓았을 때의 배율. 크기 변경 이벤트는 늦게 올 수 있어서
+    /// (창을 만들거나 옮기는 도중의 이벤트는 쌓였다가 나중에 온다), 배율이 이 값과 달라졌을 때만
+    /// Windows가 배율에 맞춰 크기를 다시 잡은 것으로 본다.
+    placed: Mutex<HashMap<String, f64>>,
 }
 
 impl AppState {
@@ -40,6 +49,7 @@ impl AppState {
             overlay_session: AtomicU32::new(0),
             media_ratio: Mutex::new(HashMap::new()),
             hidden_all: AtomicBool::new(false),
+            placed: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -58,13 +68,44 @@ fn snap_to_ratio(app: &AppHandle, id: &str) {
         } else {
             w.height = (width / ratio).round().max(1.0) as u32;
         }
-        size = Some(PhysicalSize::new(w.width, w.height));
+        size = Some((PhysicalPosition::new(w.x, w.y), PhysicalSize::new(w.width, w.height)));
     });
-    if let (Some(size), Some(win)) = (size, app.get_webview_window(&widget_label(id))) {
-        let _ = win.set_size(size);
+    if let (Some((pos, size)), Some(win)) = (size, app.get_webview_window(&widget_label(id))) {
+        place_widget(&win, id, pos, size);
         if let Some(w) = find(app, id) {
             apply_shape(&win, &w);
         }
+    }
+}
+
+/// 위젯 창을 이 위치·크기(물리 픽셀)에 놓고 그때의 배율을 기록한다.
+/// 이 배율이 그대로인 동안 오는 크기 변경 이벤트는 배율 변경으로 받아들이지 않는다.
+fn place_widget(win: &WebviewWindow, id: &str, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+    let (page, id) = (win.clone(), id.to_string());
+    let _ = win.run_on_main_thread(move || {
+        let state = page.app_handle().state::<AppState>();
+        // 놓는 도중에 바로 오는 크기 변경 이벤트도 받아들이지 않게, 다 놓을 때까지는 기록을 비워 둔다.
+        state.placed.lock().unwrap().remove(&id);
+        if let Ok(hwnd) = page.hwnd() {
+            desktop::place(hwnd.0 as isize, pos.x, pos.y, size.width as i32, size.height as i32);
+        }
+        if let Ok(scale) = page.scale_factor() {
+            state.placed.lock().unwrap().insert(id, scale);
+        }
+    });
+}
+
+/// 마지막으로 놓은 뒤 위젯 창의 배율이 바뀌었는지. 바뀌었으면 지금 배율을 기록한다.
+fn rescaled(app: &AppHandle, id: &str, win: &WebviewWindow) -> bool {
+    let Ok(scale) = win.scale_factor() else {
+        return false;
+    };
+    match app.state::<AppState>().placed.lock().unwrap().get_mut(id) {
+        Some(placed) if *placed != scale => {
+            *placed = scale;
+            true
+        }
+        _ => false,
     }
 }
 
@@ -113,6 +154,9 @@ fn page_script(w: &Widget) -> String {
         "document.documentElement.style.setProperty('opacity','{}','important');",
         w.opacity
     );
+    if w.kind != WidgetKind::Web {
+        script.push_str(&format!("window.__deskwidgetRadius={};{RADIUS_SCRIPT}", w.radius));
+    }
     if w.kind == WidgetKind::Web {
         script.push_str(WEB_BACKGROUND_SCRIPT);
         // 자동 새로고침: 페이지가 열릴 때마다 다음 새로고침을 예약한다.
@@ -220,10 +264,59 @@ fn apply_flags(win: &WebviewWindow, w: &Widget) {
     apply_view(win, w);
 }
 
+/// 흐림 위젯의 창 영역을 이만큼(물리 픽셀) 덜 둥글게 잘라, 영역의 계단진 경계가
+/// 페이지와 흐림 층이 그리는 매끄러운 모서리 바깥에 오게 한다.
+const SMOOTH_EDGE: u32 = 4;
+
 /// 모서리 둥글기 적용. 창 크기가 바뀔 때마다 다시 부른다.
 fn apply_shape(win: &WebviewWindow, w: &Widget) {
     if let Ok(hwnd) = win.hwnd() {
-        desktop::set_radius(hwnd.0 as isize, w.width, w.height, w.radius);
+        let radius = w.radius.min(w.width.min(w.height) / 2);
+        let region = if has_backdrop(w.kind) { radius.saturating_sub(SMOOTH_EDGE) } else { radius };
+        desktop::set_radius(hwnd.0 as isize, w.width, w.height, region);
+    }
+    apply_backdrop(win, w);
+}
+
+/// 창 뒤 바탕화면을 흐리게 비치는 위젯 종류. 웹·사진은 내용이 창을 덮으므로 제외한다.
+fn has_backdrop(kind: WidgetKind) -> bool {
+    matches!(kind, WidgetKind::Clock | WidgetKind::Memo) || kind.panel_name().is_some()
+}
+
+/// 흐림 층을 창 크기·둥글기·투명도에 맞추고, 실제로 깔렸을 때만 페이지에 data-backdrop="blur"를 단다.
+fn apply_backdrop(win: &WebviewWindow, w: &Widget) {
+    if !has_backdrop(w.kind) {
+        return;
+    }
+    let Ok(hwnd) = win.hwnd() else {
+        return;
+    };
+    let shape = backdrop::Shape { width: w.width, height: w.height, radius: w.radius, opacity: w.opacity };
+    let (hwnd, page) = (hwnd.0 as isize, win.clone());
+    let _ = win.run_on_main_thread(move || {
+        let on = backdrop::set_widget(page.label(), hwnd, &shape);
+        let _ = page.eval(backdrop::page_script(on));
+    });
+}
+
+/// 설정창이 아크릴 바탕으로 만들어졌는지. 설정창을 새로 만들 때마다 정한다.
+static SETTINGS_ACRYLIC: AtomicBool = AtomicBool::new(false);
+
+fn apply_settings_backdrop(win: &WebviewWindow) {
+    let on = SETTINGS_ACRYLIC.load(Ordering::SeqCst) && backdrop::effects_enabled();
+    let _ = win.eval(backdrop::page_script(on));
+}
+
+/// Windows의 투명 효과 설정이 바뀌면 모든 창의 흐림을 다시 맞춘다.
+pub fn refresh_backdrops(app: &AppHandle) {
+    let widgets = app.state::<AppState>().config.lock().unwrap().widgets.clone();
+    for w in &widgets {
+        if let Some(win) = app.get_webview_window(&widget_label(&w.id)) {
+            apply_backdrop(&win, w);
+        }
+    }
+    if let Some(win) = app.get_webview_window("settings") {
+        apply_settings_backdrop(&win);
     }
 }
 
@@ -305,7 +398,11 @@ fn open_widget(app: &AppHandle, w: &Widget) -> Result<(), String> {
         _ => WebviewUrl::App(format!("widget.html?id={}", w.id).into()),
     };
     let id = w.id.clone();
-    let win = WebviewWindowBuilder::new(app, widget_label(&w.id), url)
+    let mut builder = WebviewWindowBuilder::new(app, widget_label(&w.id), url);
+    if has_backdrop(w.kind) && backdrop::effects_enabled() {
+        builder = builder.initialization_script(backdrop::INIT_SCRIPT);
+    }
+    let win = builder
         .title(&w.name)
         .decorations(false)
         .transparent(true)
@@ -319,17 +416,22 @@ fn open_widget(app: &AppHandle, w: &Widget) -> Result<(), String> {
                 if let Some(w) = find(webview.app_handle(), &id) {
                     let _ = webview.eval(page_script(&w));
                     apply_view(&webview, &w);
+                    apply_backdrop(&webview, &w);
                 }
             }
         })
         .build()
         .map_err(|e| e.to_string())?;
+    if let Ok(hwnd) = win.hwnd() {
+        let hwnd = hwnd.0 as isize;
+        let _ = win.run_on_main_thread(move || desktop::hide_caption(hwnd));
+    }
     if w.kind == WidgetKind::Web {
         crate::menu::attach_web_menu(&win, w.id.clone());
         load_web(&win, w.mobile, w.source.clone());
     }
-    let _ = win.set_position(PhysicalPosition::new(w.x, w.y));
-    let _ = win.set_size(PhysicalSize::new(w.width, w.height));
+    // 숨긴 채 기본 자리(주 모니터)에 만들어진 창을 저장된 자리로 한 번에 옮긴 뒤에 보인다.
+    place_widget(&win, &w.id, PhysicalPosition::new(w.x, w.y), PhysicalSize::new(w.width, w.height));
     apply_flags(&win, w);
     if w.visible {
         show_widget(&win, w);
@@ -375,16 +477,17 @@ fn open_overlay(app: &AppHandle, w: &Widget) -> Result<(), String> {
     .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
-    let _ = win.set_position(PhysicalPosition::new(w.x, w.y));
-    let _ = win.set_size(PhysicalSize::new(w.width, w.height));
-    let _ = win.show();
-    // 끌 때 화면 가장자리와 다른 위젯에 붙게 한다. 창을 만든 메인 스레드에서 걸어야 한다.
+    // 위젯 창과 같은 자리에 한 번에 놓고, 끌 때 화면 가장자리와 다른 위젯에 붙게 한다.
+    // 둘 다 창을 만든 메인 스레드에서 해야 한다.
     if let Ok(hwnd) = win.hwnd() {
         let (hwnd, handle, id) = (hwnd.0 as isize, app.clone(), w.id.clone());
+        let (x, y, width, height) = (w.x, w.y, w.width as i32, w.height as i32);
         let _ = win.run_on_main_thread(move || {
+            desktop::place(hwnd, x, y, width, height);
             desktop::enable_snap(hwnd, Box::new(move || other_rects(&handle, &id)));
         });
     }
+    let _ = win.show();
     Ok(())
 }
 
@@ -481,15 +584,66 @@ pub fn open_settings(app: &AppHandle) -> Result<(), String> {
         let _ = win.set_focus();
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+    // 투명 효과가 꺼져 있으면 투명 창을 만들지 않는다. 바탕이 없으면 페이지 뒤로 바탕화면이 그대로 비친다.
+    let glass = backdrop::effects_enabled();
+    SETTINGS_ACRYLIC.store(false, Ordering::SeqCst);
+    let mut builder = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
         .title("위젯 설정")
         .theme(Some(tauri::Theme::Dark))
         .inner_size(860.0, 680.0)
         .min_inner_size(600.0, 400.0)
         .center()
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                apply_settings_backdrop(&webview);
+            }
+        });
+    if glass {
+        builder = builder.transparent(true).initialization_script(backdrop::INIT_SCRIPT);
+    }
+    let win = builder.build().map_err(|e| e.to_string())?;
+    if glass {
+        let acrylic = win.hwnd().is_ok_and(|hwnd| backdrop::set_acrylic(hwnd.0 as isize));
+        SETTINGS_ACRYLIC.store(acrylic, Ordering::SeqCst);
+        if !acrylic {
+            let _ = win.set_background_color(Some(tauri::window::Color(32, 32, 32, 255)));
+        }
+        apply_settings_backdrop(&win);
+    }
+    Ok(())
+}
+
+/// 배율이 바뀌면 Windows가 위젯 창을 같은 논리 크기로 다시 잡는다. 그 위치·크기를 저장하고 모양을 맞춘다.
+fn adopt_rescaled(app: &AppHandle, id: &str, win: &WebviewWindow) {
+    let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) else {
+        return;
+    };
+    if size.width == 0 || size.height == 0 {
+        return;
+    }
+    let mut changed = false;
+    modify(app, id, |w| {
+        changed = (w.width, w.height) != (size.width, size.height);
+        if changed {
+            w.x = pos.x;
+            w.y = pos.y;
+            w.width = size.width;
+            w.height = size.height;
+        }
+    });
+    if !changed {
+        return;
+    }
+    if let Some(w) = find(app, id) {
+        apply_shape(win, &w);
+    }
+    // 편집 모드에서는 끝낼 때 맞춘다.
+    if !is_edit_mode(app) {
+        snap_to_ratio(app, id);
+    }
+    if let Err(e) = persist(app) {
+        eprintln!("바뀐 배율에 맞춘 위젯 크기를 저장하지 못했습니다: {e}");
+    }
 }
 
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
@@ -519,17 +673,34 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             w.height = size.height;
         });
         if let Some(win) = app.get_webview_window(&widget_label(id)) {
-            let _ = win.set_position(pos);
-            let _ = win.set_size(size);
+            place_widget(&win, id, pos, size);
             if let Some(w) = find(app, id) {
                 apply_shape(&win, &w);
             }
         }
     } else if let Some(id) = label.strip_prefix(WIDGET_PREFIX) {
-        // 창 크기가 바뀌면 웹뷰가 창 크기로 되돌아가므로 잘라 보기를 다시 적용한다.
+        if let WindowEvent::Destroyed = event {
+            backdrop::remove(label);
+            app.state::<AppState>().placed.lock().unwrap().remove(id);
+        }
         if let WindowEvent::Resized(_) = event {
-            if let (Some(w), Some(win)) = (find(app, id), app.get_webview_window(label)) {
-                apply_view(&win, &w);
+            if let Some(win) = app.get_webview_window(label) {
+                if rescaled(app, id, &win) {
+                    // 편집 중에는 오버레이가 기준이다. 오버레이가 먼저 새 배율을 받아 위젯 창을 맞춰 둔 뒤에
+                    // 위젯 창이 배율을 받으면 한 번 더 커지거나 작아지므로, 오버레이 자리로 되돌린다.
+                    match overlay_for(app, id).filter(|overlay| overlay.is_visible().unwrap_or(false)) {
+                        Some(overlay) => {
+                            if let (Ok(pos), Ok(size)) = (overlay.outer_position(), overlay.inner_size()) {
+                                place_widget(&win, id, pos, size);
+                            }
+                        }
+                        None => adopt_rescaled(app, id, &win),
+                    }
+                }
+                // 창 크기가 바뀌면 웹뷰가 창 크기로 되돌아가므로 잘라 보기를 다시 적용한다.
+                if let Some(w) = find(app, id) {
+                    apply_view(&win, &w);
+                }
             }
         }
         // 바탕화면 고정 위젯은 클릭해서 활성화돼도 다시 맨 아래로 내린다.

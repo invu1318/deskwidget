@@ -11,13 +11,13 @@ export default {
   fields: [],
   css: `
     .k-system { display: flex; flex-direction: column; justify-content: space-evenly; padding: 6cqmin 8cqmin; }
-    .k-system .row { display: flex; flex-direction: column; gap: 1.6cqmin; }
+    .k-system .row { display: flex; flex-direction: column; gap: 2cqmin; }
     .k-system .head { display: flex; align-items: baseline; justify-content: space-between; gap: 3cqmin; }
     .k-system .name { color: var(--muted); font-size: 5cqmin; }
-    .k-system .val { font-size: 9cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; }
-    .k-system .sub { font-size: 4.6cqmin; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .k-system .bar { height: 1.4cqmin; min-height: 2px; background: var(--raised); border-radius: 99px; overflow: hidden; }
-    .k-system .fill { height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width 0.6s ease; }
+    .k-system .val { font-size: 9cqmin; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+    .k-system .sub { font-size: 4.5cqmin; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .k-system .bar { height: 2cqmin; min-height: 4px; background: var(--bar-bg); border-radius: 99px; overflow: hidden; }
+    .k-system .fill { height: 100%; width: 0; background: var(--accent); border-radius: 99px; box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent); transition: width 0.6s ease; }
     .k-system .err { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 5.6cqmin; }
   `,
   mount(root, ctx) {

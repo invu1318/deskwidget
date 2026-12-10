@@ -10,12 +10,12 @@ export default {
     { key: 'date', label: '날짜', type: 'date' },
   ],
   css: `
-    .k-dday { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3cqmin; padding: 6cqmin; text-align: center; }
-    .k-dday .title { font-size: 8cqmin; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .k-dday .count { font-size: 30cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .k-dday .count.today { color: var(--accent); }
-    .k-dday .date { font-size: 5cqmin; color: var(--muted); }
-    .k-dday .empty { font-size: 6cqmin; color: var(--muted); line-height: 1.5; }
+    .k-dday { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3cqmin; padding: 6cqmin 7cqmin; text-align: center; }
+    .k-dday .title { font-size: 7.4cqmin; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .k-dday .count { font-size: 29cqmin; font-weight: 200; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .k-dday .count.today { color: var(--accent); text-shadow: 0 0 18px color-mix(in srgb, var(--accent) 45%, transparent); }
+    .k-dday .date { font-size: 5cqmin; color: var(--muted); letter-spacing: 0.02em; }
+    .k-dday .empty { font-size: 5.6cqmin; color: var(--muted); line-height: 1.5; }
   `,
   mount(root, ctx) {
     const { title, date } = ctx.options;

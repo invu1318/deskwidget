@@ -10,21 +10,72 @@ mod imp {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, GetMonitorInfoW, MonitorFromRect, SetWindowRgn, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST,
+        CreateRoundRectRgn, GetMonitorInfoW, GetWindowRgnBox, MonitorFromRect, SetWindowRgn, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, RGN_ERROR,
     };
     use windows::Win32::UI::Shell::{
         DefSubclassProc, RemoveWindowSubclass, SHQueryUserNotificationState, SetWindowSubclass,
         QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, HWND_BOTTOM,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_MOVING, WM_NCDESTROY,
+        FindWindowW, GetWindowLongW, GetWindowRect, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
+        GWLP_HWNDPARENT, GWL_STYLE, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WM_MOVING, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON, WM_SETTEXT, WS_VISIBLE,
     };
 
     /// 이 거리(물리 픽셀) 안으로 들어오면 가장자리에 붙는다.
     const SNAP_RANGE: i32 = 12;
     const SNAP_SUBCLASS_ID: usize = 1;
+    const CAPTION_SUBCLASS_ID: usize = 2;
+    const WM_NCUAHDRAWCAPTION: u32 = 0xAE;
+    const WM_NCUAHDRAWFRAME: u32 = 0xAF;
+
+    /// 창 영역(둥근 모서리)이 있는 창은 DWM 대신 Windows가 옛 방식 제목 표시줄을 창 위쪽에 그린다.
+    /// 반투명 위젯에서는 그게 비쳐 보이므로, 영역이 있는 동안 제목 표시줄을 그리는 처리를 막는다.
+    /// 창을 만든 스레드(메인 스레드)에서 불러야 한다.
+    pub fn hide_caption(hwnd: isize) {
+        unsafe {
+            let _ = SetWindowSubclass(HWND(hwnd as _), Some(caption_proc), CAPTION_SUBCLASS_ID, 0);
+        }
+    }
+
+    unsafe extern "system" fn caption_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        // 영역이 없는 창은 DWM이 그리므로 그대로 둔다. 막으면 오히려 DWM이 기본 테두리를 그린다.
+        let mut bounds = RECT::default();
+        if msg != WM_NCDESTROY && GetWindowRgnBox(hwnd, &mut bounds) == RGN_ERROR {
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+        match msg {
+            WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => LRESULT(0),
+            // lParam -1: 활성 상태만 바꾸고 비클라이언트 영역은 다시 그리지 않는다.
+            WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, LPARAM(-1)),
+            // 제목을 바꿀 때도 제목 표시줄을 그리므로, 그동안만 보이지 않는 창으로 표시한다.
+            WM_SETTEXT | WM_SETICON => {
+                let style = GetWindowLongW(hwnd, GWL_STYLE);
+                let visible = style & WS_VISIBLE.0 as i32 != 0;
+                if visible {
+                    SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_VISIBLE.0 as i32));
+                }
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                if visible {
+                    SetWindowLongW(hwnd, GWL_STYLE, GetWindowLongW(hwnd, GWL_STYLE) | WS_VISIBLE.0 as i32);
+                }
+                result
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(caption_proc), CAPTION_SUBCLASS_ID);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
 
     /// 창 모서리를 둥글게 자른다. 창 크기가 바뀌면 다시 불러야 한다.
     pub fn set_radius(hwnd: isize, width: u32, height: u32, radius: u32) {
@@ -36,6 +87,23 @@ mod imp {
             });
             // 영역 핸들은 창이 가져가므로 따로 지우지 않는다.
             SetWindowRgn(HWND(hwnd as _), region, true);
+        }
+    }
+
+    /// 창을 이 위치·크기(물리 픽셀)에 한 번에 놓는다. 따로 옮기고 크기를 바꾸면 중간 사각형이 다른 모니터에 걸칠 수 있다.
+    /// 놓은 자리가 배율이 다른 모니터면 tao가 WM_DPICHANGED에서 크기를 배율만큼 바꾸므로, 새 배율에서 한 번 더 놓는다.
+    /// 그 자리는 이미 창이 속한 모니터라 배율이 다시 바뀌지 않는다. 창을 만든 스레드(메인 스레드)에서 불러야 한다.
+    pub fn place(hwnd: isize, x: i32, y: i32, width: i32, height: i32) {
+        let hwnd = HWND(hwnd as _);
+        let target = RECT { left: x, top: y, right: x + width, bottom: y + height };
+        for _ in 0..2 {
+            unsafe {
+                let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() || rect == target {
+                break;
+            }
         }
     }
 
@@ -149,6 +217,8 @@ mod imp {
         false
     }
     pub fn enable_snap(_hwnd: isize, _targets: super::SnapTargets) {}
+    pub fn hide_caption(_hwnd: isize) {}
+    pub fn place(_hwnd: isize, _x: i32, _y: i32, _width: i32, _height: i32) {}
 }
 
-pub use imp::{enable_snap, fullscreen_active, push_bottom, set_pinned, set_radius};
+pub use imp::{enable_snap, fullscreen_active, hide_caption, place, push_bottom, set_pinned, set_radius};

@@ -35,10 +35,10 @@ export default {
     .k-weather { display: flex; flex-direction: column; padding: 6cqmin 7cqmin; gap: 3cqmin; overflow: hidden; }
     .k-weather .place { font-size: 6cqmin; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .k-weather .now { display: flex; align-items: center; gap: 4cqmin; min-height: 0; }
-    .k-weather .temp { font-size: 22cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; }
-    .k-weather .cond { font-size: 6.4cqmin; line-height: 1.3; }
-    .k-weather .cond small { display: block; font-size: 5cqmin; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .k-weather .glyph { font-size: 12cqmin; margin-left: auto; line-height: 1; }
+    .k-weather .temp { font-size: 22cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+    .k-weather .cond { font-size: 6.2cqmin; line-height: 1.3; }
+    .k-weather .cond small { display: block; font-size: 4.8cqmin; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .k-weather .glyph { font-size: 13cqmin; margin-left: auto; line-height: 1; }
     .k-weather .days { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-top: 1px solid var(--line); padding-top: 3cqmin; }
     .k-weather .day { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1cqmin; font-size: 4.6cqmin; font-variant-numeric: tabular-nums; min-width: 0; }
     .k-weather .day .dow { color: var(--muted); }

@@ -16,8 +16,8 @@ export default {
   ],
   css: `
     .k-recentfiles { display: flex; flex-direction: column; }
-    .k-recentfiles .list { flex: 1; min-height: 0; padding: 3cqmin 4cqmin; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-    .k-recentfiles .file { display: flex; align-items: baseline; justify-content: space-between; gap: 3cqmin; width: 100%; flex: none; border: 0; border-radius: 2cqmin; background: none; padding: 2.2cqmin 2.5cqmin; text-align: left; cursor: pointer; font-size: 5cqmin; }
+    .k-recentfiles .list { flex: 1; min-height: 0; padding: 3.2cqmin 3.8cqmin; display: flex; flex-direction: column; gap: 0.6cqmin; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.20) transparent; }
+    .k-recentfiles .file { display: flex; align-items: baseline; justify-content: space-between; gap: 3cqmin; width: 100%; flex: none; border: 0; border-radius: 3.2cqmin; background: none; padding: 2.3cqmin 3cqmin; text-align: left; cursor: pointer; font-size: 5cqmin; transition: background 0.15s; }
     .k-recentfiles .file:hover { background: var(--raised); }
     .k-recentfiles .file.fail { color: var(--danger); }
     .k-recentfiles .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

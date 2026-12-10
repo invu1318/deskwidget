@@ -17,9 +17,13 @@ export default {
   css: `
     .k-volume { display: flex; flex-direction: column; justify-content: center; gap: 5cqmin; padding: 6cqmin 8cqmin; }
     .k-volume .top { display: flex; align-items: center; justify-content: space-between; gap: 4cqmin; }
-    .k-volume .mute { display: flex; align-items: center; justify-content: center; width: 14cqmin; height: 14cqmin; flex: none; border: 0; border-radius: 50%; background: var(--raised); color: var(--accent); cursor: pointer; padding: 0; }
-    .k-volume .mute svg { width: 58%; height: 58%; }
-    .k-volume .mute:hover:not(:disabled) { background: var(--line); }
+    .k-volume .mute {
+      display: flex; align-items: center; justify-content: center; width: 14.5cqmin; height: 14.5cqmin; flex: none;
+      border: 1px solid var(--line-strong); border-radius: 99px; background: var(--raised); box-shadow: var(--pill-hi);
+      color: var(--accent); cursor: pointer; padding: 0; transition: background 0.15s, color 0.15s;
+    }
+    .k-volume .mute svg { width: 56%; height: 56%; }
+    .k-volume .mute:hover:not(:disabled) { background: var(--raised-hover); }
     .k-volume.muted .mute { color: var(--muted); }
     .k-volume .pct { font-size: 14cqmin; font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; }
     .k-volume .pct small { font-size: 5cqmin; color: var(--muted); margin-left: 1cqmin; font-weight: 400; }

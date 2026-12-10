@@ -18,12 +18,18 @@ export default {
     },
   ],
   css: `
-    .k-launcher { padding: 4cqmin; overflow: hidden; }
-    .k-launcher .grid { height: 100%; display: grid; grid-template-columns: repeat(auto-fill, 28cqmin); grid-auto-rows: 28cqmin; justify-content: center; align-content: center; gap: 2.5cqmin; overflow: hidden; }
-    .k-launcher .tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.5cqmin; min-width: 0; min-height: 0; background: var(--raised); border: 1px solid var(--line); border-radius: 2.5cqmin; color: var(--text); font: inherit; cursor: pointer; padding: 1cqmin; }
-    .k-launcher .tile:hover { border-color: var(--accent); }
-    .k-launcher .tile:active { background: var(--line); }
-    .k-launcher .letter { font-size: 9cqmin; font-weight: 200; line-height: 1; color: var(--accent); }
+    .k-launcher { padding: 5cqmin; overflow: hidden; }
+    .k-launcher .grid { height: 100%; display: grid; grid-template-columns: repeat(auto-fill, 28cqmin); grid-auto-rows: 28cqmin; justify-content: center; align-content: center; gap: 2.8cqmin; overflow: hidden; }
+    .k-launcher .tile {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.5cqmin;
+      min-width: 0; min-height: 0; padding: 1.6cqmin;
+      background: var(--raised); border: 1px solid var(--line-strong); border-radius: 5cqmin;
+      box-shadow: var(--pill-hi); color: var(--text); font: inherit; cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .k-launcher .tile:hover { background: var(--raised-hover); border-color: color-mix(in srgb, var(--accent) 65%, var(--line-strong)); }
+    .k-launcher .tile:active { background: rgba(255, 255, 255, 0.24); }
+    .k-launcher .letter { font-size: 9cqmin; font-weight: 300; line-height: 1; color: var(--accent); }
     .k-launcher .name { font-size: 4.2cqmin; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .k-launcher .tile.fail { border-color: var(--danger); }
     .k-launcher .empty { height: 100%; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 5.6cqmin; line-height: 1.5; }
