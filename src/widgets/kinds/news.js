@@ -84,7 +84,7 @@ export default {
   kind: 'news',
   label: '뉴스',
   note: '등록한 RSS·Atom 피드의 최신 글을 한데 모아 보여줘요.',
-  defaults: { feeds: [] },
+  defaults: { feeds: [{ url: 'https://www.yna.co.kr/rss/news.xml' }, { url: 'https://feeds.bbci.co.uk/news/world/rss.xml' }] },
   fields: [
     {
       key: 'feeds',
