@@ -2,6 +2,7 @@ import { getJson, locate } from '../geo.js';
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const REFRESH_MS = 20 * 60 * 1000;
+const RETRY_STEPS = [15000, 30000, 60000, 120000, 300000];
 
 // WMO 날씨 코드 → [한국어 설명, 기호]
 const CONDITIONS = [
@@ -17,12 +18,37 @@ const CONDITIONS = [
 ];
 const condition = (code) => CONDITIONS.find(([codes]) => codes.includes(code)) ?? [[], '알 수 없음', '·'];
 
+function isValidGeo(g) {
+  return Boolean(g && typeof g.name === 'string' && g.name && typeof g.latitude === 'number' && typeof g.longitude === 'number');
+}
+
+function isValidWeather(w) {
+  const c = w?.current;
+  const d = w?.daily;
+  return Boolean(
+    c &&
+      typeof c.temperature_2m === 'number' &&
+      Number.isFinite(c.temperature_2m) &&
+      typeof c.weather_code === 'number' &&
+      d &&
+      Array.isArray(d.time) &&
+      d.time.length > 0 &&
+      Array.isArray(d.weather_code) &&
+      Array.isArray(d.temperature_2m_max) &&
+      Array.isArray(d.temperature_2m_min) &&
+      Number.isFinite(d.temperature_2m_max[0]) &&
+      Number.isFinite(d.temperature_2m_min[0]),
+  );
+}
+
 async function forecast({ latitude, longitude }) {
   const json = await getJson(
     `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}` +
       '&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=5',
   );
-  return { current: json.current, daily: json.daily };
+  const weather = { current: json?.current, daily: json?.daily };
+  if (!isValidWeather(weather)) throw new Error('shape');
+  return weather;
 }
 
 export default {
@@ -51,8 +77,19 @@ export default {
     const city = String(ctx.options.city ?? '').trim();
     let alive = true;
     let busy = false;
-    let state = ctx.data?.city === city ? ctx.data : { city };
+    const cached = ctx.data?.city === city ? ctx.data : null;
+    const cachedGeo = isValidGeo(cached?.geo) ? cached.geo : null;
+    let state = {
+      city,
+      ...(cachedGeo ? { geo: cachedGeo } : {}),
+      ...(cachedGeo && isValidWeather(cached?.weather) ? { weather: cached.weather } : {}),
+    };
     let failed = false;
+    let notFound = false;
+    let failCount = 0;
+    let timer = 0;
+    let nextAt = 0;
+    let onlinePending = false;
 
     function message(text) {
       const msg = document.createElement('div');
@@ -61,9 +98,27 @@ export default {
       root.replaceChildren(msg);
     }
 
+    function armTimer(ms) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = 0;
+        if (!alive) return;
+        if (ctx.isPaused()) {
+          armTimer(60000);
+          return;
+        }
+        refresh();
+      }, ms);
+    }
+
+    function schedule(ms) {
+      nextAt = Date.now() + ms;
+      armTimer(ms);
+    }
+
     function draw() {
       const { geo, weather } = state;
-      if (!weather) return;
+      if (!isValidGeo(geo) || !isValidWeather(weather)) return;
       const [, text, glyph] = condition(weather.current.weather_code);
       const d = weather.daily;
       const place = document.createElement('div');
@@ -85,9 +140,10 @@ export default {
       const days = document.createElement('div');
       days.className = 'days';
       for (let i = 1; i < d.time.length; i++) {
+        if (!Number.isFinite(d.temperature_2m_max[i]) || !Number.isFinite(d.temperature_2m_min[i])) continue;
         const day = document.createElement('div');
         day.className = 'day';
-        const dow = DAYS[new Date(`${d.time[i]}T00:00:00`).getDay()];
+        const dow = DAYS[new Date(`${d.time[i]}T00:00:00`).getDay()] ?? '';
         day.innerHTML = '<span class="dow"></span><span class="g"></span><span class="hi"></span><span class="lo"></span>';
         day.querySelector('.dow').textContent = dow;
         day.querySelector('.g').textContent = condition(d.weather_code[i])[2];
@@ -101,26 +157,36 @@ export default {
     async function refresh() {
       if (busy || !alive) return;
       busy = true;
+      clearTimeout(timer);
+      timer = 0;
       try {
-        if (!state.geo) {
+        if (!isValidGeo(state.geo)) {
           const geo = await locate(city);
           if (!alive) return;
           if (!geo) {
+            notFound = true;
+            failed = false;
             message(`'${city}'을(를) 찾을 수 없어요.\n설정에서 도시 이름을 확인해 주세요.`);
             root.firstChild.style.whiteSpace = 'pre-line';
             return;
           }
+          notFound = false;
           state = { city, geo };
         }
         const weather = await forecast(state.geo);
         if (!alive) return;
         state = { ...state, weather };
         failed = false;
+        failCount = 0;
         ctx.saveData(state);
         draw();
+        schedule(REFRESH_MS);
       } catch {
         if (!alive) return;
         failed = true;
+        const delay = Math.min(REFRESH_MS, RETRY_STEPS[Math.min(failCount, RETRY_STEPS.length - 1)]);
+        failCount += 1;
+        schedule(delay);
         if (state.weather) draw();
         else {
           message('날씨를 불러오지 못했어요.\n인터넷 연결을 확인해 주세요.');
@@ -128,6 +194,10 @@ export default {
         }
       } finally {
         busy = false;
+        if (alive && onlinePending) {
+          onlinePending = false;
+          if (!notFound && (failed || !state.weather) && !ctx.isPaused()) refresh();
+        }
       }
     }
 
@@ -135,15 +205,31 @@ export default {
       message('설정에서 도시를 입력해 주세요.');
       return () => {};
     }
+
+    function onOnline() {
+      if (!alive || notFound) return;
+      if (failed || !state.weather) {
+        failCount = 0;
+        nextAt = 0;
+        if (busy) onlinePending = true;
+        else if (!ctx.isPaused()) refresh();
+      }
+    }
+    window.addEventListener('online', onOnline);
+
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!alive || paused || notFound) return;
+      if (Date.now() >= nextAt) refresh();
+    });
+
     if (state.weather) draw();
     else message('불러오는 중…');
     refresh();
-    const timer = setInterval(() => {
-      if (!ctx.isPaused()) refresh();
-    }, REFRESH_MS);
     return () => {
       alive = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+      unsubPause?.();
     };
   },
 };

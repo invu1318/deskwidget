@@ -10,23 +10,28 @@ mod imp {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, GetMonitorInfoW, GetWindowRgnBox, MonitorFromRect, SetWindowRgn, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST, RGN_ERROR,
+        CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, GetWindowRgnBox, MonitorFromRect, SetWindowRgn,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_ERROR,
     };
     use windows::Win32::UI::Shell::{
         DefSubclassProc, RemoveWindowSubclass, SHQueryUserNotificationState, SetWindowSubclass,
         QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongW, GetWindowRect, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
-        GWLP_HWNDPARENT, GWL_STYLE, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_MOVING, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON, WM_SETTEXT, WS_VISIBLE,
+        CreateWindowExW, DispatchMessageW, FindWindowW, GetMessageW, GetWindowLongW, GetWindowRect, KillTimer,
+        RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, GWLP_HWNDPARENT,
+        GWL_STYLE, HWND_BOTTOM, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_MOVING, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON, WM_SETTEXT, WM_TIMER,
+        WS_VISIBLE,
     };
 
     /// 이 거리(물리 픽셀) 안으로 들어오면 가장자리에 붙는다.
     const SNAP_RANGE: i32 = 12;
     const SNAP_SUBCLASS_ID: usize = 1;
     const CAPTION_SUBCLASS_ID: usize = 2;
+    const RESTART_SUBCLASS_ID: usize = 3;
+    const DESKTOP_TIMER_ID: usize = 1;
+    const DESKTOP_POLL_MS: u32 = 500;
     const WM_NCUAHDRAWCAPTION: u32 = 0xAE;
     const WM_NCUAHDRAWFRAME: u32 = 0xAF;
 
@@ -85,8 +90,12 @@ mod imp {
                 let diameter = (radius * 2) as i32;
                 CreateRoundRectRgn(0, 0, width as i32 + 1, height as i32 + 1, diameter, diameter)
             });
-            // 영역 핸들은 창이 가져가므로 따로 지우지 않는다.
-            SetWindowRgn(HWND(hwnd as _), region, true);
+            // 성공하면 영역 핸들은 창이 가져가고, 실패하면 여전히 우리 것이라 직접 지운다.
+            if SetWindowRgn(HWND(hwnd as _), region, true) == 0 {
+                if let Some(region) = region {
+                    let _ = DeleteObject(region.into());
+                }
+            }
         }
     }
 
@@ -206,6 +215,65 @@ mod imp {
             );
         }
     }
+
+    /// 탐색기가 다시 시작되면 바탕화면(Progman) 창도 새로 생겨 고정이 풀린다. 그때 `on_restart`를 전용 스레드에서 부른다.
+    pub fn watch_explorer(on_restart: impl Fn() + Send + 'static) {
+        std::thread::spawn(move || unsafe {
+            // TaskbarCreated는 최상위 창에만 오므로 메시지 전용 창이 아니라 숨은 보통 창을 만든다.
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            );
+            let hwnd = match window {
+                Ok(hwnd) => hwnd,
+                Err(e) => {
+                    eprintln!("탐색기 재시작을 지켜볼 창을 만들지 못했습니다: {e}");
+                    return;
+                }
+            };
+            let message = RegisterWindowMessageW(w!("TaskbarCreated"));
+            if message == 0 {
+                return;
+            }
+            let _ = SetWindowSubclass(hwnd, Some(restart_proc), RESTART_SUBCLASS_ID, message as usize);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                if msg.message == WM_TIMER && msg.wParam.0 == DESKTOP_TIMER_ID {
+                    if FindWindowW(w!("Progman"), PCWSTR::null()).is_ok() {
+                        let _ = KillTimer(Some(hwnd), DESKTOP_TIMER_ID);
+                        on_restart();
+                    }
+                } else {
+                    DispatchMessageW(&msg);
+                }
+            }
+        });
+    }
+
+    /// 작업 표시줄이 바탕화면 창보다 먼저 생길 수 있어, 바탕화면 창이 나타날 때까지 타이머로 확인하게 한다.
+    unsafe extern "system" fn restart_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        taskbar_created: usize,
+    ) -> LRESULT {
+        if msg as usize == taskbar_created {
+            SetTimer(Some(hwnd), DESKTOP_TIMER_ID, DESKTOP_POLL_MS, None);
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
 }
 
 #[cfg(not(windows))]
@@ -219,6 +287,9 @@ mod imp {
     pub fn enable_snap(_hwnd: isize, _targets: super::SnapTargets) {}
     pub fn hide_caption(_hwnd: isize) {}
     pub fn place(_hwnd: isize, _x: i32, _y: i32, _width: i32, _height: i32) {}
+    pub fn watch_explorer(_on_restart: impl Fn() + Send + 'static) {}
 }
 
-pub use imp::{enable_snap, fullscreen_active, hide_caption, place, push_bottom, set_pinned, set_radius};
+pub use imp::{
+    enable_snap, fullscreen_active, hide_caption, place, push_bottom, set_pinned, set_radius, watch_explorer,
+};

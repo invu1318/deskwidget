@@ -30,11 +30,13 @@ export default {
     const count = Math.min(MAX_COUNT, Math.max(1, Math.floor(Number(ctx.options.count)) || DEFAULT_COUNT));
     let alive = true;
     let busy = false;
+    let rendered = null;
     const timers = new Set();
     const list = document.createElement('div');
     list.className = 'list';
 
     function message(text, detail) {
+      rendered = null;
       const box = document.createElement('div');
       box.className = 'msg';
       box.textContent = text;
@@ -59,14 +61,25 @@ export default {
 
     function draw(files) {
       if (!files.length) return message('파일이 없어요', folder);
+      const same =
+        rendered &&
+        list.isConnected &&
+        rendered.length === files.length &&
+        rendered.every((r, i) => r.path === files[i].path && r.time === files[i].time && r.name === files[i].name);
+      if (same) {
+        for (const r of rendered) r.whenEl.textContent = ago(r.time);
+        return;
+      }
+      const nextRendered = [];
       const rows = files.map((file) => {
         const row = document.createElement('button');
         row.className = 'file';
         row.title = file.path;
         row.innerHTML = '<span class="name"></span><span class="when"></span>';
         const name = row.querySelector('.name');
+        const whenEl = row.querySelector('.when');
         name.textContent = file.name;
-        row.querySelector('.when').textContent = ago(file.time);
+        whenEl.textContent = ago(file.time);
         row.addEventListener('click', async () => {
           try {
             await invoke('open_target', { target: file.path });
@@ -74,8 +87,10 @@ export default {
             if (alive) flash(row, name, file.name);
           }
         });
+        nextRendered.push({ path: file.path, name: file.name, time: file.time, whenEl });
         return row;
       });
+      rendered = nextRendered;
       if (!list.isConnected) root.replaceChildren(list);
       const top = list.scrollTop;
       list.replaceChildren(...rows);
@@ -100,10 +115,14 @@ export default {
     const timer = setInterval(() => {
       if (!ctx.isPaused()) refresh();
     }, REFRESH_MS);
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!paused) refresh();
+    });
     return () => {
       alive = false;
       clearInterval(timer);
       timers.forEach(clearTimeout);
+      unsubPause?.();
     };
   },
 };

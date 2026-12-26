@@ -60,7 +60,15 @@ export default {
     }
 
     draw();
-    const timer = setInterval(draw, 30000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      if (!ctx.isPaused()) draw();
+    }, 30000);
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!paused) draw();
+    });
+    return () => {
+      clearInterval(timer);
+      unsubPause?.();
+    };
   },
 };

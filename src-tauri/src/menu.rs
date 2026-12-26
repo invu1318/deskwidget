@@ -5,7 +5,7 @@ use crate::config::{Layer, WidgetKind};
 use crate::widgets;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, WebviewWindow, Wry};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind};
 
 /// 메뉴 항목 id는 `w|<위젯id>|<동작>`. 트레이 메뉴 id와 겹치지 않게 접두어를 둔다.
 const PREFIX: &str = "w|";
@@ -74,33 +74,44 @@ pub fn on_menu_event(app: &AppHandle, command: &str) {
     let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
     // 편집 모드 등은 창을 만들기 때문에 메인 스레드 밖에서 실행한다.
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = run(&app, &id, &action) {
+        if let Err(e) = run(&app, &id, &action).await {
             eprintln!("메뉴 동작 '{action}' 실패: {e}");
         }
     });
 }
 
-fn run(app: &AppHandle, id: &str, action: &str) -> Result<(), String> {
+/// 대화상자를 띄우고 답(확인이면 true)을 기다린다. `blocking_show`와 달리 답이 올 때까지 작업 스레드를 붙들지 않는다.
+pub(crate) async fn ask(dialog: MessageDialogBuilder<Wry>) -> bool {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    dialog.show(move |confirmed| {
+        let _ = tx.try_send(confirmed);
+    });
+    rx.recv().await.unwrap_or(false)
+}
+
+async fn run(app: &AppHandle, id: &str, action: &str) -> Result<(), String> {
     match action {
         "edit" => return widgets::apply_edit_mode(app, !widgets::is_edit_mode(app)),
         "settings" => return widgets::open_settings(app),
         "reload" => {
             if let Some(win) = app.get_webview_window(&widgets::widget_label(id)) {
+                // 시작할 때 연결되지 않았던 네트워크 드라이브는 이제야 실제 경로가 확인된다.
+                if let Some(w) = widgets::find(app, id) {
+                    widgets::allow_widget_assets(app, &w);
+                }
                 win.eval("location.reload()").map_err(|e| e.to_string())?;
             }
             return Ok(());
         }
         "delete" => {
             let w = widgets::find(app, id).ok_or("위젯을 찾을 수 없습니다.")?;
-            // 메인 스레드 밖(run은 별도 작업에서 실행)이라 확인 창을 기다려도 된다.
-            let confirmed = app
+            let question = app
                 .dialog()
                 .message(format!("'{}' 위젯을 삭제할까요?\n삭제하면 되돌릴 수 없습니다.", w.name))
                 .title("위젯 삭제")
                 .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom("삭제".into(), "취소".into()))
-                .blocking_show();
-            return if confirmed { widgets::delete(app, id) } else { Ok(()) };
+                .buttons(MessageDialogButtons::OkCancelCustom("삭제".into(), "취소".into()));
+            return if ask(question).await { widgets::delete(app, id) } else { Ok(()) };
         }
         _ => {}
     }

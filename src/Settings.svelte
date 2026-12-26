@@ -25,8 +25,27 @@
   let source = $state('');
   let error = $state('');
 
+  // 위젯별 저장을 직렬화하고 슬라이더 변경은 최신 값으로 합쳐 쓰기 폭주와 순서 꼬임을 막는다.
+  const saveQueues = new Map();
+
+  function getQueue(id) {
+    let q = saveQueues.get(id);
+    if (!q) {
+      q = { pending: null, active: null, timer: 0, inFlight: Promise.resolve() };
+      saveQueues.set(id, q);
+    }
+    return q;
+  }
+
   async function refresh() {
-    widgets = await invoke('get_widgets');
+    const next = await invoke('get_widgets');
+    for (const item of next) {
+      const q = saveQueues.get(item.id);
+      if (!q) continue;
+      if (q.active) Object.assign(item, q.active);
+      if (q.pending) Object.assign(item, q.pending);
+    }
+    widgets = next;
     editMode = await invoke('get_edit_mode');
   }
 
@@ -39,6 +58,101 @@
     }
   }
 
+  function flushSlider(id) {
+    const q = getQueue(id);
+    if (!q.pending) return q.inFlight;
+    const patch = q.pending;
+    q.pending = null;
+    const task = q.inFlight.then(async () => {
+      const target = widgets.find((item) => item.id === id);
+      if (!target) return;
+      const draft = { ...$state.snapshot(target), ...patch };
+      q.active = patch;
+      error = '';
+      try {
+        await invoke('update_widget', { widget: draft });
+        const latest = widgets.find((item) => item.id === id);
+        if (latest) {
+          for (const [k, v] of Object.entries(patch)) {
+            if (!q.pending || !(k in q.pending)) latest[k] = v;
+          }
+        }
+      } catch (e) {
+        if (q.active === patch) q.active = null;
+        error = String(e);
+        await refresh().catch(() => {});
+      } finally {
+        if (q.active === patch) q.active = null;
+      }
+    });
+    q.inFlight = task.catch(() => {});
+    return task;
+  }
+
+  function setSlider(w, key, value, immediate = false) {
+    const id = w.id;
+    const q = getQueue(id);
+    const samePending = q.pending && q.pending[key] === value;
+    w[key] = value;
+    if (!immediate || !samePending) {
+      q.pending = { ...(q.pending ?? {}), [key]: value };
+    }
+    if (immediate) {
+      clearTimeout(q.timer);
+      q.timer = 0;
+      if (q.pending) flushSlider(id);
+    } else if (!q.timer) {
+      q.timer = setTimeout(() => {
+        q.timer = 0;
+        flushSlider(id);
+      }, 100);
+    }
+  }
+
+  // 실패한 저장이 현재 위젯 상태를 오염시키지 않도록 복사본으로 검증·저장한 뒤 성공 시에만 반영한다.
+  function mutate(w, buildPatch) {
+    const id = w.id;
+    const q = getQueue(id);
+    if (q.timer) {
+      clearTimeout(q.timer);
+      q.timer = 0;
+    }
+    const sliderPatch = q.pending;
+    q.pending = null;
+    const task = q.inFlight.then(async () => {
+      const target = widgets.find((item) => item.id === id);
+      if (!target) return false;
+      const base = sliderPatch ? { ...$state.snapshot(target), ...sliderPatch } : $state.snapshot(target);
+      const nextPatch = buildPatch(base);
+      if (!nextPatch && !sliderPatch) return false;
+      const patch = sliderPatch ? { ...sliderPatch, ...(nextPatch ?? {}) } : nextPatch;
+      const draft = { ...$state.snapshot(target), ...patch };
+      if (sliderPatch) q.active = sliderPatch;
+      error = '';
+      try {
+        await invoke('update_widget', { widget: draft });
+        const latest = widgets.find((item) => item.id === id);
+        if (latest) {
+          for (const [k, v] of Object.entries(patch)) {
+            if (!q.pending || !(k in q.pending)) latest[k] = v;
+          }
+        }
+        return true;
+      } catch (e) {
+        if (sliderPatch && q.active === sliderPatch) q.active = null;
+        error = String(e);
+        if (sliderPatch) await refresh().catch(() => {});
+        return false;
+      } finally {
+        if (sliderPatch && q.active === sliderPatch) q.active = null;
+      }
+    });
+    q.inFlight = task.catch(() => {});
+    return task;
+  }
+
+  const set = (w, key, value) => mutate(w, () => ({ [key]: value }));
+
   onMount(() => {
     run(async () => {
       await refresh();
@@ -48,19 +162,24 @@
       listen('widgets-changed', refresh),
       listen('edit-mode-changed', (event) => (editMode = event.payload)),
     ];
-    return () => unlisten.forEach((p) => p.then((off) => off()));
+    return () => {
+      for (const [id, q] of saveQueues) {
+        if (q.timer) {
+          clearTimeout(q.timer);
+          q.timer = 0;
+          flushSlider(id);
+        }
+      }
+      unlisten.forEach((p) => p.then((off) => off()));
+    };
   });
-
-  const save = (w) => run(() => invoke('update_widget', { widget: $state.snapshot(w) }));
-
-  function set(w, key, value) {
-    w[key] = value;
-    save(w);
-  }
 
   const remove = (w) =>
     run(async () => {
       if (!(await confirm(`'${w.name}' 위젯을 삭제할까요?`, { title: '위젯 삭제', kind: 'warning' }))) return;
+      const q = saveQueues.get(w.id);
+      if (q?.timer) clearTimeout(q.timer);
+      saveQueues.delete(w.id);
       await invoke('remove_widget', { id: w.id });
       await refresh();
     });
@@ -88,7 +207,19 @@
     else source = path;
   }
 
-  const number = (event, min = 0) => Math.max(min, Math.round(Number(event.currentTarget.value)) || 0);
+  function clampNumber(raw, min, max) {
+    let value = Math.round(Number(raw));
+    if (!Number.isFinite(value)) value = min ?? 0;
+    if (min !== undefined && min !== null) value = Math.max(min, value);
+    if (max !== undefined && max !== null) value = Math.min(max, value);
+    return value;
+  }
+
+  const number = (event, min = 0, max) => {
+    const next = clampNumber(event.currentTarget.value, min, max);
+    event.currentTarget.value = String(next);
+    return next;
+  };
 
   const KIND_CHOICES = [
     ['web', '웹페이지'],
@@ -96,17 +227,73 @@
     ['slideshow', '슬라이드쇼'],
     ['clock', '시계'],
     ['memo', '메모'],
-    ...Object.values(kinds).map((k) => [k.kind, k.label]),
+    ...Object.values(kinds)
+      .sort((a, b) => a.label.localeCompare(b.label, 'ko'))
+      .map((k) => [k.kind, k.label]),
   ];
   const kindLabel = (k) => KIND_LABEL[k] ?? kinds[k]?.label ?? k;
 
-  // 패널 위젯의 설정값(options)을 고친다.
-  const setOption = (w, key, value) => set(w, 'options', { ...optionsOf(w), [key]: value });
+  // 패널 위젯의 설정값(options)을 최신 확정 상태 기준으로 고친다.
+  const setOption = (w, key, value) => mutate(w, (target) => ({ options: { ...optionsOf(target), [key]: value } }));
   const setItem = (w, f, index, key, value) =>
-    setOption(w, f.key, optionsOf(w)[f.key].map((item, i) => (i === index ? { ...item, [key]: value } : item)));
-  const removeItem = (w, f, index) => setOption(w, f.key, optionsOf(w)[f.key].filter((_, i) => i !== index));
+    mutate(w, (target) => {
+      const list = optionsOf(target)[f.key] ?? [];
+      if (index < 0 || index >= list.length) return null;
+      return {
+        options: {
+          ...optionsOf(target),
+          [f.key]: list.map((item, i) => (i === index ? { ...item, [key]: value } : item)),
+        },
+      };
+    });
+
+  function moveItem(w, f, index, delta) {
+    mutate(w, (target) => {
+      const list = [...(optionsOf(target)[f.key] ?? [])];
+      const next = index + delta;
+      if (next < 0 || next >= list.length) return null;
+      [list[index], list[next]] = [list[next], list[index]];
+      return { options: { ...optionsOf(target), [f.key]: list } };
+    });
+  }
+
+  function hasListContent(f, item) {
+    if (!item) return false;
+    return f.item.some((sub) => {
+      const value = item[sub.key];
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (!trimmed) return false;
+        // 새로 추가해 기본값만 들어 있는 행은 확인 없이 바로 지울 수 있게 한다.
+        return sub.default !== undefined ? trimmed !== String(sub.default).trim() : true;
+      }
+      return value !== undefined && value !== null && value !== '' && value !== sub.default;
+    });
+  }
+
+  async function removeItem(w, f, index) {
+    const list = optionsOf(w)[f.key] ?? [];
+    const item = list[index];
+    if (hasListContent(f, item)) {
+      const preview = f.item.map((sub) => String(item?.[sub.key] ?? '').trim()).find(Boolean);
+      const target = preview ? `'${preview}' 항목` : '이 항목';
+      const ok = await confirm(`${target}을 삭제할까요?`, { title: `${f.label} 삭제`, kind: 'warning' });
+      if (!ok) return;
+    }
+    mutate(w, (target) => {
+      const currentList = optionsOf(target)[f.key] ?? [];
+      if (index < 0 || index >= currentList.length) return null;
+      return { options: { ...optionsOf(target), [f.key]: currentList.filter((_, i) => i !== index) } };
+    });
+  }
+
   const addItem = (w, f) =>
-    setOption(w, f.key, [...(optionsOf(w)[f.key] ?? []), Object.fromEntries(f.item.map((sub) => [sub.key, sub.default ?? '']))]);
+    mutate(w, (target) => ({
+      options: {
+        ...optionsOf(target),
+        [f.key]: [...(optionsOf(target)[f.key] ?? []), Object.fromEntries(f.item.map((sub) => [sub.key, sub.default ?? '']))],
+      },
+    }));
 
   async function pickAny(onchange, directory = false) {
     const path = await open({ multiple: false, directory });
@@ -127,8 +314,25 @@
   const showAdd = $derived(adding || !current);
 
   function select(w) {
+    error = '';
     selectedId = w.id;
     adding = false;
+  }
+
+  function openAdd() {
+    error = '';
+    adding = true;
+  }
+
+  function updateName(w, event) {
+    const trimmed = event.currentTarget.value.trim();
+    if (!trimmed) {
+      event.currentTarget.value = w.name;
+      error = '위젯 이름을 비워 둘 수 없어요.';
+      return;
+    }
+    event.currentTarget.value = trimmed;
+    if (trimmed !== w.name) set(w, 'name', trimmed);
   }
 
   const addAndSelect = () =>
@@ -156,13 +360,28 @@
       {/each}
     </select>
   {:else if f.type === 'number'}
-    <input class="field short" type="number" min={f.min} max={f.max} aria-label={f.label} {value} onchange={(e) => onchange(Number(e.currentTarget.value) || 0)} />
+    <input
+      class="field short"
+      type="number"
+      min={f.min}
+      max={f.max}
+      aria-label={f.label}
+      {value}
+      onchange={(e) => {
+        const next = clampNumber(e.currentTarget.value, f.min, f.max);
+        e.currentTarget.value = String(next);
+        onchange(next);
+      }}
+    />
   {:else if f.type === 'date'}
     <input class="field" type="date" aria-label={f.label} {value} onchange={(e) => onchange(e.currentTarget.value)} />
   {:else}
     <input class="field grow" placeholder={f.placeholder ?? ''} aria-label={f.label} {value} onchange={(e) => onchange(e.currentTarget.value)} />
     {#if f.type === 'file' || f.type === 'folder'}
       <button class="btn" onclick={() => pickAny(onchange, f.type === 'folder')}>찾기</button>
+    {:else if f.type === 'path'}
+      <button class="btn compact" onclick={() => pickAny(onchange, false)}>파일</button>
+      <button class="btn compact" onclick={() => pickAny(onchange, true)}>폴더</button>
     {/if}
   {/if}
 {/snippet}
@@ -176,7 +395,7 @@
           <span class="dot"></span><span class="n">{w.name}</span><span class="kind">{kindLabel(w.kind)}</span>
         </button>
       {/each}
-      <button class="btn add" aria-current={showAdd} onclick={() => (adding = true)}>＋ 위젯 추가</button>
+      <button class="btn add" aria-current={showAdd} onclick={openAdd}>＋ 위젯 추가</button>
     </div>
     <div class="foot">
       <div class="line"><span>부팅 시 실행</span>{@render toggle(autostart, '부팅 시 실행', toggleAutostart)}</div>
@@ -229,13 +448,13 @@
     {:else}
       {@const w = current}
       <div class="head">
-        <input class="field name" value={w.name} aria-label="위젯 이름" onchange={(e) => set(w, 'name', e.currentTarget.value)} />
+        <input class="field name" value={w.name} aria-label="위젯 이름" onchange={(e) => updateName(w, e)} />
         <button class="btn ghost" onclick={() => remove(w)}>삭제</button>
         <button class="btn primary" onclick={toggleEdit}>{editMode ? '편집 끝내기' : '편집 모드'}</button>
       </div>
 
       <div class="group">
-        <h3>원본</h3>
+        <h3>{w.kind in PLACEHOLDER ? '원본' : '기본'}</h3>
         <div class="rows">
           {#if w.kind in PLACEHOLDER}
             <div class="r">
@@ -261,18 +480,37 @@
           <div class="rows">
             {#each kinds[w.kind].fields as f}
               {#if f.type === 'list'}
+                {@const listItems = optionsOf(w)[f.key] ?? []}
                 <div class="r top">
                   <span class="l">{f.label}</span>
                   <div class="list">
-                    {#each optionsOf(w)[f.key] ?? [] as item, i}
+                    {#each listItems as item, i}
                       <div class="li">
-                        {#each f.item as sub}
-                          {@render control(sub, item[sub.key], (v) => setItem(w, f, i, sub.key, v))}
-                        {/each}
-                        <button class="btn ghost" onclick={() => removeItem(w, f, i)}>삭제</button>
+                        <div class="li-fields">
+                          {#each f.item as sub}
+                            <div class="li-sub" class:wide={sub.type === 'path' || sub.type === 'file' || sub.type === 'folder'}>
+                              {@render control(sub, item[sub.key], (v) => setItem(w, f, i, sub.key, v))}
+                            </div>
+                          {/each}
+                        </div>
+                        <div class="li-actions">
+                          <button class="btn icon" title="위로" aria-label="위로 이동" disabled={i === 0} onclick={() => moveItem(w, f, i, -1)}>↑</button>
+                          <button class="btn icon" title="아래로" aria-label="아래로 이동" disabled={i === listItems.length - 1} onclick={() => moveItem(w, f, i, 1)}>↓</button>
+                          <button class="btn ghost compact" onclick={() => removeItem(w, f, i)}>삭제</button>
+                        </div>
                       </div>
                     {/each}
-                    <div><button class="btn" onclick={() => addItem(w, f)}>＋ {f.addLabel ?? '추가'}</button></div>
+                    <div class="list-foot">
+                      <button class="btn" onclick={() => addItem(w, f)}>＋ {f.addLabel ?? '추가'}</button>
+                    </div>
+                    {#if f.hint}
+                      <small class="list-hint">{f.hint}</small>
+                    {/if}
+                    {#each f.item as sub}
+                      {#if sub.hint}
+                        <small class="list-hint">{sub.hint}</small>
+                      {/if}
+                    {/each}
                   </div>
                 </div>
               {:else}
@@ -294,12 +532,30 @@
         <div class="rows">
           <div class="r">
             <span class="l">불투명도</span>
-            <input type="range" min="0.1" max="1" step="0.05" value={w.opacity} aria-label="불투명도" oninput={(e) => set(w, 'opacity', Number(e.currentTarget.value))} />
+            <input
+              type="range"
+              min="0.1"
+              max="1"
+              step="0.05"
+              value={w.opacity}
+              aria-label="불투명도"
+              oninput={(e) => setSlider(w, 'opacity', Number(e.currentTarget.value))}
+              onchange={(e) => setSlider(w, 'opacity', Number(e.currentTarget.value), true)}
+            />
             <span class="num">{Math.round(w.opacity * 100)}%</span>
           </div>
           <div class="r">
             <span class="l">모서리 둥글기</span>
-            <input type="range" min="0" max="300" step="2" value={w.radius} aria-label="모서리 둥글기" oninput={(e) => set(w, 'radius', number(e))} />
+            <input
+              type="range"
+              min="0"
+              max="300"
+              step="2"
+              value={w.radius}
+              aria-label="모서리 둥글기"
+              oninput={(e) => setSlider(w, 'radius', number(e, 0, 300))}
+              onchange={(e) => setSlider(w, 'radius', number(e, 0, 300), true)}
+            />
             <span class="num">{w.radius}px</span>
           </div>
         </div>
@@ -338,7 +594,16 @@
           <div class="rows">
             <div class="r">
               <span class="l">확대</span>
-              <input type="range" min="0.25" max="3" step="0.05" value={w.zoom} aria-label="확대" onchange={(e) => set(w, 'zoom', Number(e.currentTarget.value))} />
+              <input
+                type="range"
+                min="0.25"
+                max="3"
+                step="0.05"
+                value={w.zoom}
+                aria-label="확대"
+                oninput={(e) => setSlider(w, 'zoom', Number(e.currentTarget.value))}
+                onchange={(e) => setSlider(w, 'zoom', Number(e.currentTarget.value), true)}
+              />
               <span class="num">{Math.round(w.zoom * 100)}%</span>
             </div>
             <div class="r">
@@ -455,6 +720,9 @@
   .btn.primary:hover { background: var(--accent); filter: brightness(1.06); }
   .btn.ghost { background: none; border-color: transparent; color: var(--danger); box-shadow: none; }
   .btn.ghost:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+  .btn.compact { padding: 0 10px; font-size: 13px; }
+  .btn.icon { width: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
+  .btn:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
 
   .field {
     height: 34px;
@@ -664,7 +932,15 @@
   .r.top { align-items: flex-start; padding-top: 10px; padding-bottom: 10px; }
   .r.top .l { line-height: 34px; }
   .list { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-  .li { display: flex; align-items: center; gap: 8px; }
+  .li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .li + .li { padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+  .li-fields { flex: 1 1 240px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .li-sub { flex: 1 1 110px; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .li-sub.wide { flex: 2 1 220px; }
+  .li-sub select.field { flex: 1; min-width: 0; }
+  .li-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+  .list-foot { display: flex; align-items: center; gap: 8px; }
+  .list-hint { display: block; line-height: 1.4; }
   .tri { display: flex; gap: 14px; flex: 1; flex-wrap: wrap; }
   .tri label, .unit { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
   .tri .field, .unit .field { color: var(--text); }

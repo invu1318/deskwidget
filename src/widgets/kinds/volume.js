@@ -43,15 +43,22 @@ export default {
     const msg = root.querySelector('.msg');
 
     let muted = false;
+    let shownMuted = false;
+    let dragging = false;
     mute.innerHTML = icon(false);
 
     function show(state) {
-      muted = state.muted;
+      muted = Boolean(state.muted);
       root.classList.toggle('muted', muted);
-      mute.innerHTML = icon(muted);
+      if (muted !== shownMuted) {
+        shownMuted = muted;
+        mute.innerHTML = icon(muted);
+      }
       mute.setAttribute('aria-pressed', String(muted));
-      slider.value = state.level;
-      n.textContent = state.level;
+      if (!dragging) {
+        slider.value = state.level;
+        n.textContent = state.level;
+      }
       slider.disabled = mute.disabled = false;
       msg.textContent = muted ? '음소거 중' : '';
     }
@@ -103,6 +110,17 @@ export default {
       pump();
     }
 
+    const endDrag = () => {
+      dragging = false;
+    };
+    slider.addEventListener('pointerdown', () => {
+      dragging = true;
+    });
+    slider.addEventListener('pointerup', endDrag);
+    slider.addEventListener('pointercancel', endDrag);
+    slider.addEventListener('lostpointercapture', endDrag);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
     slider.addEventListener('input', () => {
       n.textContent = slider.value;
       pendingLevel = Number(slider.value);
@@ -117,9 +135,15 @@ export default {
     wantPoll = true;
     pump();
     const timer = setInterval(poll, POLL_MS);
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!paused) poll();
+    });
     return () => {
       alive = false;
       clearInterval(timer);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+      unsubPause?.();
     };
   },
 };

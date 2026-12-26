@@ -13,13 +13,13 @@ export default {
       addLabel: '바로가기 추가',
       item: [
         { key: 'name', label: '이름', type: 'text', placeholder: '이름' },
-        { key: 'target', label: '대상', type: 'file', placeholder: '프로그램, 폴더 또는 웹 주소', hint: '프로그램·파일·폴더 경로나 웹 주소' },
+        { key: 'target', label: '대상', type: 'path', placeholder: '프로그램, 폴더 또는 웹 주소', hint: '프로그램·파일·폴더 경로나 웹 주소' },
       ],
     },
   ],
   css: `
     .k-launcher { padding: 5cqmin; overflow: hidden; }
-    .k-launcher .grid { height: 100%; display: grid; grid-template-columns: repeat(auto-fill, 28cqmin); grid-auto-rows: 28cqmin; justify-content: center; align-content: center; gap: 2.8cqmin; overflow: hidden; }
+    .k-launcher .grid { height: 100%; display: grid; grid-template-columns: repeat(auto-fill, 28cqmin); grid-auto-rows: 28cqmin; justify-content: center; align-content: safe center; gap: 2.8cqmin; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.20) transparent; }
     .k-launcher .tile {
       display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.5cqmin;
       min-width: 0; min-height: 0; padding: 1.6cqmin;

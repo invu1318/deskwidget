@@ -19,10 +19,20 @@ mod widgets;
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use widgets::AppState;
+
+/// 창을 만들거나 디스크에 쓰는 동작은 트레이·단축키 콜백이 도는 메인 스레드를 막으므로 밖에서 실행한다.
+fn run_detached(app: &AppHandle, action: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = action(&app) {
+            eprintln!("동작을 끝내지 못했습니다: {e}");
+        }
+    });
+}
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "설정 열기", true, None::<&str>)?;
@@ -45,16 +55,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => {
-                let _ = widgets::open_settings(app);
-            }
-            "edit" => {
-                let on = !*app.state::<AppState>().edit_mode.lock().unwrap();
-                let _ = widgets::apply_edit_mode(app, on);
-            }
-            "gather" => widgets::gather(app),
-            "hide_all" => widgets::toggle_hidden_all(app),
-            "click_all" => widgets::toggle_click_through_all(app),
+            "open" => run_detached(app, widgets::open_settings),
+            "edit" => run_detached(app, |app| widgets::apply_edit_mode(app, !widgets::is_edit_mode(app))),
+            "gather" => run_detached(app, widgets::gather),
+            "hide_all" => run_detached(app, |app| {
+                widgets::toggle_hidden_all(app);
+                Ok(())
+            }),
+            "click_all" => run_detached(app, |app| {
+                widgets::toggle_click_through_all(app);
+                Ok(())
+            }),
             "update" => updater::check(app.clone(), true),
             "quit" => {
                 let _ = widgets::persist(app);
@@ -69,7 +80,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                let _ = widgets::open_settings(tray.app_handle());
+                run_detached(tray.app_handle(), widgets::open_settings);
             }
         })
         .build(app)?;
@@ -79,7 +90,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = widgets::open_settings(app);
+            run_detached(app, widgets::open_settings);
         }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_dialog::init())
@@ -99,8 +110,9 @@ fn main() {
             widgets::list_slides,
             widgets::get_edit_mode,
             widgets::set_edit_mode,
+            widgets::get_playback_paused,
             system_stats::get_system_stats,
-            launcher::open_target,
+            launcher::command::open_target,
             media_session::get_media_info,
             media_session::media_control,
             network::get_network_speed,
@@ -115,20 +127,25 @@ fn main() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            let mut config = config::load(&handle);
+            let mut loaded = config::load(&handle);
             // 첫 실행 때 한 번만 부팅 시 실행을 켠다. 이후에는 설정창의 선택을 따른다.
             // 개발 빌드는 target\debug 실행 파일이 부팅 항목에 등록되지 않도록 제외한다.
-            if !cfg!(debug_assertions) && !config.autostart_initialized {
+            let first_run = !cfg!(debug_assertions) && !loaded.config.autostart_initialized;
+            if first_run {
                 let _ = handle.autolaunch().enable();
-                config.autostart_initialized = true;
-                let _ = config::save(&handle, &config);
+                loaded.config.autostart_initialized = true;
             }
-            app.manage(AppState::new(config));
+            app.manage(AppState::new(loaded));
+            if first_run {
+                let _ = widgets::persist(&handle);
+            }
             build_tray(&handle)?;
             let refresher = handle.clone();
             backdrop::watch(move || widgets::refresh_backdrops(&refresher));
             // 위젯이 없어도 설정창을 띄우지 않고 트레이에서만 시작한다.
             widgets::restore_all(&handle);
+            let pinner = handle.clone();
+            desktop::watch_explorer(move || widgets::repin_all(&pinner));
 
             let shortcuts: [(&str, fn(&AppHandle)); 2] = [
                 ("ctrl+alt+h", widgets::toggle_hidden_all),
@@ -137,7 +154,10 @@ fn main() {
             for (keys, action) in shortcuts {
                 let result = handle.global_shortcut().on_shortcut(keys, move |app, _, event| {
                     if event.state == ShortcutState::Pressed {
-                        action(app);
+                        run_detached(app, move |app| {
+                            action(app);
+                            Ok(())
+                        });
                     }
                 });
                 // 다른 프로그램이 이미 쓰는 조합이면 등록되지 않는다. 트레이 메뉴로는 계속 쓸 수 있다.
@@ -148,16 +168,11 @@ fn main() {
 
             // 전체화면 앱이 뜨고 사라질 때 위젯 페이지에 알려 재생을 멈추거나 잇게 한다.
             let watcher = handle.clone();
-            std::thread::spawn(move || {
-                let mut paused = false;
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    let now = desktop::fullscreen_active();
-                    if now != paused {
-                        paused = now;
-                        let _ = watcher.emit("playback-paused", now);
-                    }
-                }
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                // 보이는 위젯이 없으면 멈출 것도 없으므로 Windows에 묻지 않는다.
+                let paused = widgets::any_showing(&watcher) && desktop::fullscreen_active();
+                widgets::set_fullscreen_paused(&watcher, paused);
             });
             // 개발 빌드는 정식 버전으로 덮어쓰지 않도록 시작 시 확인을 건너뛴다.
             if !cfg!(debug_assertions) {

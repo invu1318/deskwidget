@@ -44,7 +44,8 @@ export default {
     const title = root.querySelector('.title');
     const artist = root.querySelector('.artist');
     const pp = root.querySelector('.pp');
-    pp.innerHTML = svg('play');
+    let ppIcon = 'play';
+    pp.innerHTML = svg(ppIcon);
     title.className = 'title idle';
     title.textContent = '재생 중인 곡이 없어요';
 
@@ -59,7 +60,12 @@ export default {
       title.className = 'title';
       title.textContent = info.title || '제목 없음';
       artist.textContent = info.artist;
-      pp.innerHTML = svg(info.playing ? 'pause' : 'play');
+      const nextIcon = info.playing ? 'pause' : 'play';
+      if (nextIcon !== ppIcon) {
+        ppIcon = nextIcon;
+        pp.innerHTML = svg(nextIcon);
+        pp.setAttribute('aria-label', info.playing ? '일시정지' : '재생');
+      }
     }
 
     // 요청은 항상 하나씩만 보낸다. 응답이 늦어도 요청이 쌓이지 않도록, 대기 중인 일은 표시만 해 두고 순서대로 처리한다.
@@ -121,11 +127,15 @@ export default {
 
     requestPoll();
     const timer = setInterval(requestPoll, 1500);
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!paused) requestPoll();
+    });
     return () => {
       alive = false;
       clearInterval(timer);
       timers.forEach(clearTimeout);
       root.removeEventListener('click', onClick);
+      unsubPause?.();
     };
   },
 };

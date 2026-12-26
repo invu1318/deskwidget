@@ -51,11 +51,41 @@ export default {
   `,
   mount(root, ctx) {
     const mins = (v, d) => Math.max(1, Number(v) || d);
-    const length = (phase) => mins(phase === 'focus' ? ctx.options.focusMinutes : ctx.options.breakMinutes, phase === 'focus' ? 25 : 5) * 60000;
+    const focusLen = mins(ctx.options.focusMinutes, 25) * 60000;
+    const breakLen = mins(ctx.options.breakMinutes, 5) * 60000;
+    const length = (phase) => (phase === 'focus' ? focusLen : breakLen);
 
     // phase, running, endAt(실행 중 종료 시각), left(멈춘 동안 남은 ms)
-    const s = ctx.data?.phase ? { ...ctx.data } : { phase: 'focus', running: false, endAt: 0, left: length('focus') };
+    let dirty = false;
+    const s = ctx.data?.phase
+      ? { ...ctx.data }
+      : { phase: 'focus', running: false, endAt: 0, left: focusLen, configuredFocus: focusLen, configuredBreak: breakLen };
+
+    const hasConfigured = typeof s.configuredFocus === 'number' && typeof s.configuredBreak === 'number';
+    if (!s.running) {
+      const curLen = length(s.phase);
+      if (hasConfigured) {
+        const prevLen = s.phase === 'focus' ? s.configuredFocus : s.configuredBreak;
+        if (prevLen !== curLen) {
+          s.left = curLen;
+          dirty = true;
+        }
+      } else {
+        const defaultLen = s.phase === 'focus' ? 25 * 60000 : 5 * 60000;
+        if ((s.left === defaultLen && curLen !== defaultLen) || s.left > curLen) {
+          s.left = curLen;
+          dirty = true;
+        }
+      }
+    }
+    if (s.configuredFocus !== focusLen || s.configuredBreak !== breakLen) {
+      s.configuredFocus = focusLen;
+      s.configuredBreak = breakLen;
+      dirty = true;
+    }
+
     const save = () => ctx.saveData({ ...s });
+    if (dirty) save();
 
     const phaseEl = document.createElement('div');
     const time = document.createElement('div');
@@ -73,26 +103,72 @@ export default {
     btns.append(go, reset);
     root.replaceChildren(phaseEl, time, bar, btns);
 
+    let alive = true;
+    let tickTimer = 0;
+    let alarmTimer = 0;
+
+    function scheduleAlarm() {
+      clearTimeout(alarmTimer);
+      alarmTimer = 0;
+      if (!alive || !s.running) return;
+      const delay = Math.min(2147483647, Math.max(0, s.endAt - Date.now()));
+      alarmTimer = setTimeout(() => {
+        alarmTimer = 0;
+        if (!alive || !s.running) return;
+        remaining();
+        scheduleAlarm();
+        if (!ctx.isPaused()) draw();
+      }, delay);
+    }
+
+    function syncTimers() {
+      if (!alive || !s.running) {
+        clearInterval(tickTimer);
+        tickTimer = 0;
+        clearTimeout(alarmTimer);
+        alarmTimer = 0;
+        return;
+      }
+      scheduleAlarm();
+      if (ctx.isPaused()) {
+        clearInterval(tickTimer);
+        tickTimer = 0;
+      } else if (!tickTimer) {
+        tickTimer = setInterval(draw, 250);
+      }
+    }
+
     function remaining() {
       if (!s.running) return s.left;
-      // 페이지가 오래 멈춰 있었어도 지나간 단계를 따라잡는다.
-      let guard = 0;
-      while (s.endAt <= Date.now() && guard++ < 1000) {
-        s.phase = s.phase === 'focus' ? 'break' : 'focus';
-        s.endAt += length(s.phase);
-        if (guard === 1 && ctx.options.sound) beep();
+      const now = Date.now();
+      if (s.endAt <= now) {
+        // 페이지가 오래 멈춰 있었어도 O(1) 나머지 연산으로 지나간 단계를 한 번에 따라잡는다.
+        const nextPhase = s.phase === 'focus' ? 'break' : 'focus';
+        const curLen = length(s.phase);
+        const nextLen = length(nextPhase);
+        const cycle = curLen + nextLen;
+        const rem = (now - s.endAt) % cycle;
+        if (rem < nextLen) {
+          s.phase = nextPhase;
+          s.endAt = now + (nextLen - rem);
+        } else {
+          s.endAt = now + (cycle - rem);
+        }
+        if (ctx.options.sound) beep();
+        save();
+        scheduleAlarm();
       }
-      if (guard) save();
-      return s.endAt - Date.now();
+      return s.endAt - now;
     }
 
     function draw() {
       const left = Math.max(0, remaining());
       const sec = Math.ceil(left / 1000);
+      const pct = Math.min(100, Math.max(0, (1 - left / length(s.phase)) * 100));
       phaseEl.className = s.phase === 'focus' ? 'phase focus' : 'phase';
       phaseEl.textContent = s.phase === 'focus' ? '집중' : '휴식';
       time.textContent = `${pad(Math.floor(sec / 60))}:${pad(sec % 60)}`;
-      fill.style.width = `${(1 - left / length(s.phase)) * 100}%`;
+      fill.style.width = `${pct}%`;
       go.textContent = s.running ? '일시정지' : '시작';
     }
 
@@ -106,17 +182,35 @@ export default {
       }
       save();
       draw();
+      syncTimers();
     };
     reset.onclick = () => {
-      Object.assign(s, { phase: 'focus', running: false, endAt: 0, left: length('focus') });
+      Object.assign(s, {
+        phase: 'focus',
+        running: false,
+        endAt: 0,
+        left: focusLen,
+        configuredFocus: focusLen,
+        configuredBreak: breakLen,
+      });
       save();
       draw();
+      syncTimers();
     };
 
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!alive) return;
+      syncTimers();
+      if (!paused) draw();
+    });
+
     draw();
-    const timer = setInterval(() => {
-      if (s.running && !ctx.isPaused()) draw();
-    }, 250);
-    return () => clearInterval(timer);
+    syncTimers();
+    return () => {
+      alive = false;
+      clearInterval(tickTimer);
+      clearTimeout(alarmTimer);
+      unsubPause?.();
+    };
   },
 };

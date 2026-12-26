@@ -1,11 +1,7 @@
+use crate::system_stats::Sampler;
 use crate::units::{scale, Amount, RATE_UNITS};
 use serde::Serialize;
-use std::time::{Duration, Instant};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2};
-
-// 속도를 재는 구간. 호출마다 구간의 처음과 끝을 직접 읽어서,
-// 여러 위젯이 동시에 불러도 서로의 측정값을 가로채지 않는다.
-const WINDOW: Duration = Duration::from_millis(500);
 
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 const FLAG_HARDWARE: u8 = 1 << 0;
@@ -57,23 +53,21 @@ fn bytes_between(before: &[Counters], after: &[Counters]) -> (u64, u64) {
         .fold((0, 0), |(down, up), (a, b)| (down + a.received.saturating_sub(b.received), up + a.sent.saturating_sub(b.sent)))
 }
 
-fn speed() -> Option<NetworkSpeed> {
-    let before = sample()?;
-    let start = Instant::now();
-    std::thread::sleep(WINDOW);
-    let after = sample()?;
-    let secs = start.elapsed().as_secs_f64();
-    let (down, up) = bytes_between(&before, &after);
-    Some(NetworkSpeed { down: scale(down as f64 / secs, &RATE_UNITS), up: scale(up as f64 / secs, &RATE_UNITS) })
+// (받기, 보내기) 초당 바이트.
+fn per_second(before: &Vec<Counters>, after: &Vec<Counters>, secs: f64) -> Option<(f64, f64)> {
+    let (down, up) = bytes_between(before, after);
+    Some((down as f64 / secs, up as f64 / secs))
+}
+
+async fn speed() -> Option<NetworkSpeed> {
+    static TRAFFIC: Sampler<Vec<Counters>, (f64, f64)> = Sampler::new();
+    let (down, up) = TRAFFIC.measure(sample, per_second).await?;
+    Some(NetworkSpeed { down: scale(down, &RATE_UNITS), up: scale(up, &RATE_UNITS) })
 }
 
 #[tauri::command]
 pub async fn get_network_speed() -> Result<NetworkSpeed, String> {
-    tauri::async_runtime::spawn_blocking(speed)
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| "네트워크 정보를 읽지 못했어요".to_string())
+    speed().await.ok_or_else(|| "네트워크 정보를 읽지 못했어요".to_string())
 }
 
 #[cfg(test)]
@@ -113,11 +107,11 @@ mod tests {
         assert_eq!(bytes_between(&before, &after), (500, 0));
     }
 
-    // 동시에 재도 서로의 표본을 가로채지 않고 둘 다 읽는다.
+    // 동시에 재도 둘 다 읽는다.
     #[test]
     fn overlapping_readings_both_succeed() {
-        let other = std::thread::spawn(speed);
-        let mine = speed();
+        let other = std::thread::spawn(|| tauri::async_runtime::block_on(speed()));
+        let mine = tauri::async_runtime::block_on(speed());
         let theirs = other.join().unwrap();
         for s in [mine, theirs] {
             let s = s.expect("network reading failed");

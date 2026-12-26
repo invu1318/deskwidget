@@ -1,6 +1,7 @@
 import { getJson, locate } from '../geo.js';
 
 const REFRESH_MS = 30 * 60 * 1000;
+const RETRY_STEPS = [15000, 30000, 60000, 120000, 300000];
 
 const GRADES = [
   { key: 'good', label: '좋음' },
@@ -71,8 +72,22 @@ export default {
     const city = String(ctx.options.city ?? '').trim();
     let alive = true;
     let busy = false;
-    let state = ctx.data?.city === city ? ctx.data : { city };
+    const cached = ctx.data?.city === city ? ctx.data : null;
+    const cachedGeo =
+      cached?.geo && typeof cached.geo.name === 'string' && cached.geo.name && typeof cached.geo.latitude === 'number' && typeof cached.geo.longitude === 'number'
+        ? cached.geo
+        : null;
+    let state = {
+      city,
+      ...(cachedGeo ? { geo: cachedGeo } : {}),
+      ...(cachedGeo && cached?.air && typeof cached.air === 'object' ? { air: cached.air } : {}),
+    };
     let failed = false;
+    let notFound = false;
+    let failCount = 0;
+    let timer = 0;
+    let nextAt = 0;
+    let onlinePending = false;
 
     function message(text) {
       const msg = document.createElement('div');
@@ -81,9 +96,27 @@ export default {
       root.replaceChildren(msg);
     }
 
+    function armTimer(ms) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = 0;
+        if (!alive) return;
+        if (ctx.isPaused()) {
+          armTimer(60000);
+          return;
+        }
+        refresh();
+      }, ms);
+    }
+
+    function schedule(ms) {
+      nextAt = Date.now() + ms;
+      armTimer(ms);
+    }
+
     function draw() {
       const { geo, air } = state;
-      if (!air) return;
+      if (!geo?.name || !air) return;
       const place = document.createElement('div');
       place.className = 'place';
       place.textContent = geo.name;
@@ -142,26 +175,36 @@ export default {
     async function refresh() {
       if (busy || !alive) return;
       busy = true;
+      clearTimeout(timer);
+      timer = 0;
       try {
         if (!state.geo) {
           const geo = await locate(city);
           if (!alive) return;
           if (!geo) {
+            notFound = true;
+            failed = false;
             message(`'${city}'을(를) 찾을 수 없어요.\n설정에서 도시 이름을 확인해 주세요.`);
             root.firstChild.style.whiteSpace = 'pre-line';
             return;
           }
+          notFound = false;
           state = { city, geo };
         }
         const air = await fetchAir(state.geo);
         if (!alive) return;
         state = { ...state, air };
         failed = false;
+        failCount = 0;
         ctx.saveData(state);
         draw();
+        schedule(REFRESH_MS);
       } catch {
         if (!alive) return;
         failed = true;
+        const delay = Math.min(REFRESH_MS, RETRY_STEPS[Math.min(failCount, RETRY_STEPS.length - 1)]);
+        failCount += 1;
+        schedule(delay);
         if (state.air) draw();
         else {
           message('미세먼지 정보를 불러오지 못했어요.\n인터넷 연결을 확인해 주세요.');
@@ -169,6 +212,10 @@ export default {
         }
       } finally {
         busy = false;
+        if (alive && onlinePending) {
+          onlinePending = false;
+          if (!notFound && (failed || !state.air) && !ctx.isPaused()) refresh();
+        }
       }
     }
 
@@ -176,15 +223,31 @@ export default {
       message('설정에서 도시를 입력해 주세요.');
       return () => {};
     }
+
+    function onOnline() {
+      if (!alive || notFound) return;
+      if (failed || !state.air) {
+        failCount = 0;
+        nextAt = 0;
+        if (busy) onlinePending = true;
+        else if (!ctx.isPaused()) refresh();
+      }
+    }
+    window.addEventListener('online', onOnline);
+
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!alive || paused || notFound) return;
+      if (Date.now() >= nextAt) refresh();
+    });
+
     if (state.air) draw();
     else message('불러오는 중…');
     refresh();
-    const timer = setInterval(() => {
-      if (!ctx.isPaused()) refresh();
-    }, REFRESH_MS);
     return () => {
       alive = false;
-      clearInterval(timer);
+      clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+      unsubPause?.();
     };
   },
 };

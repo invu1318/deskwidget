@@ -1,4 +1,33 @@
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const RETENTION_DAYS = 365;
+
+function cutoffDateKey(now = new Date()) {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - RETENTION_DAYS);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function pruneChecks(checks, activeIds, now = new Date()) {
+  const cutoff = cutoffDateKey(now);
+  const next = {};
+  let pruned = false;
+  for (const [dateKey, entry] of Object.entries(checks)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || dateKey < cutoff) {
+      pruned = true;
+      continue;
+    }
+    const day = {};
+    for (const [id, done] of Object.entries(entry)) {
+      if (done === true && activeIds.has(id)) day[id] = true;
+      else pruned = true;
+    }
+    if (Object.keys(day).length) next[dateKey] = day;
+    else pruned = true;
+  }
+  return { checks: next, pruned };
+}
 
 function readChecks(raw) {
   const out = {};
@@ -63,7 +92,7 @@ function reconcile(rawNames, data) {
       }
       if (Object.keys(day).length) migrated[dateKey] = day;
     }
-    checks = migrated;
+    checks = pruneChecks(migrated, new Set(slots.map((s) => s.id))).checks;
     return { checks, slots, nextId, changed: true };
   }
 
@@ -96,7 +125,12 @@ function reconcile(rawNames, data) {
     if (!slots[i]) slots[i] = { id: makeId(), name: rawNames[i] };
   }
 
+  const activeIds = new Set(slots.map((s) => s.id));
+  const { checks: prunedChecks, pruned } = pruneChecks(checks, activeIds);
+  checks = prunedChecks;
+
   const changed =
+    pruned ||
     prevSlots.length !== slots.length ||
     slots.some((s, i) => prevSlots[i].id !== s.id || prevSlots[i].name !== s.name);
   return { checks, slots, nextId, changed };
@@ -209,7 +243,11 @@ export default {
     const state = reconcile(rawNames, ctx.data);
     let checks = state.checks;
     const { slots, nextId } = state;
-    const save = () => ctx.saveData({ checks, slots, nextId });
+    const activeIds = new Set(slots.map((s) => s.id));
+    const save = () => {
+      checks = pruneChecks(checks, activeIds).checks;
+      ctx.saveData({ checks, slots, nextId });
+    };
     if (state.changed) save();
 
     const habits = slots.filter((s) => s.name);
@@ -305,6 +343,12 @@ export default {
     const timer = setInterval(() => {
       if (!ctx.isPaused() && new Date().toDateString() !== shown) draw();
     }, 30000);
-    return () => clearInterval(timer);
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!paused && new Date().toDateString() !== shown) draw();
+    });
+    return () => {
+      clearInterval(timer);
+      unsubPause?.();
+    };
   },
 };

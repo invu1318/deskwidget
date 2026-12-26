@@ -2,11 +2,18 @@ import { invoke } from '@tauri-apps/api/core';
 import { ago } from '../ago.js';
 
 const REFRESH_MS = 30 * 60 * 1000;
-// 부팅 직후처럼 네트워크가 아직 없을 때는 30분을 기다리지 않고 다시 시도한다.
-const RETRY_MS = 2 * 60 * 1000;
+const RETRY_STEPS = [15000, 30000, 60000, 120000, 300000, 600000];
 const TICK_MS = 60 * 1000;
 const PER_FEED = 20;
 const TOTAL = 60;
+
+function feedHost(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
 
 // 피드가 선언한 글자 코드로 푼다. 선언이 없거나 모르는 코드면 UTF-8로 본다.
 function decode(buffer) {
@@ -106,7 +113,7 @@ export default {
     .k-news .meta .when { flex: none; font-variant-numeric: tabular-nums; }
     .k-news .meta .when:not(:empty)::before { content: '· '; }
     .k-news .item.fail .meta { color: var(--danger); }
-    .k-news .note { flex: none; padding: 1.8cqmin 4.5cqmin; font-size: 3.8cqmin; color: var(--danger); border-top: 1px solid var(--line); }
+    .k-news .note { flex: none; padding: 1.8cqmin 4.5cqmin; font-size: 3.8cqmin; color: var(--danger); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .k-news .msg { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); font-size: 5.6cqmin; line-height: 1.5; padding: 0 6cqmin; white-space: pre-line; }
   `,
   mount(root, ctx) {
@@ -121,7 +128,11 @@ export default {
 
     let alive = true;
     let busy = false;
-    let failed = 0;
+    let failedLabels = [];
+    let failCount = 0;
+    let retryTimer = 0;
+    let onlinePending = false;
+    const flashTimers = new Set();
     // 저장해 둔 피드별 결과. 새로 받지 못한 피드는 이전 결과를 그대로 쓴다.
     let cache = {
       feeds: Object.fromEntries(urls.filter((u) => ctx.data?.feeds?.[u]).map((u) => [u, ctx.data.feeds[u]])),
@@ -138,6 +149,22 @@ export default {
       list = null;
     }
 
+    function armRetry(ms) {
+      clearTimeout(retryTimer);
+      retryTimer = 0;
+      if (!alive || ctx.isPaused()) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = 0;
+        if (!alive || ctx.isPaused()) return;
+        const remaining = nextAt - Date.now();
+        if (remaining > 0) {
+          armRetry(remaining);
+          return;
+        }
+        refresh();
+      }, Math.max(0, ms));
+    }
+
     function updateTimes() {
       for (const el of root.querySelectorAll('.when[data-time]')) el.textContent = ago(Number(el.dataset.time));
     }
@@ -147,16 +174,23 @@ export default {
         .flatMap((feed) => feed.items.map((item) => ({ ...item, source: feed.title })))
         .sort((a, b) => b.time - a.time)
         .slice(0, TOTAL);
-      if (!items.length) return message(failed ? '뉴스를 불러오지 못했어요.\n인터넷 연결과 피드 주소를 확인해 주세요.' : '표시할 글이 없어요.');
+      if (!items.length) {
+        if (failedLabels.length) {
+          return message(`뉴스를 불러오지 못했어요.\n인터넷 연결과 피드 주소를 확인해 주세요.\n실패: ${failedLabels.join(', ')}`);
+        }
+        return message('표시할 글이 없어요.');
+      }
       const top = list?.scrollTop ?? 0;
       list = document.createElement('div');
       list.className = 'list';
       list.append(...items.map(row));
       root.replaceChildren(list);
-      if (failed) {
+      if (failedLabels.length) {
         const note = document.createElement('div');
         note.className = 'note';
-        note.textContent = `피드 ${failed}개를 불러오지 못했어요`;
+        const names = failedLabels.join(', ');
+        note.textContent = `불러오기 실패 (${failedLabels.length}): ${names}`;
+        note.title = names;
         root.append(note);
       }
       list.scrollTop = top;
@@ -180,10 +214,12 @@ export default {
             const source = el.querySelector('.source');
             el.classList.add('fail');
             source.textContent = '열 수 없어요';
-            setTimeout(() => {
+            const t = setTimeout(() => {
+              flashTimers.delete(t);
               el.classList.remove('fail');
               source.textContent = item.source;
             }, 2500);
+            flashTimers.add(t);
           }
         });
       }
@@ -193,25 +229,65 @@ export default {
     async function refresh() {
       if (busy || !alive) return;
       busy = true;
+      clearTimeout(retryTimer);
+      retryTimer = 0;
       try {
         const results = await Promise.allSettled(urls.map(loadFeed));
         if (!alive) return;
         const feeds = { ...cache.feeds };
-        failed = 0;
+        const nextFailed = [];
         results.forEach((r, i) => {
           if (r.status === 'fulfilled') feeds[urls[i]] = r.value;
-          else failed++;
+          else nextFailed.push(feeds[urls[i]]?.title || feedHost(urls[i]));
         });
-        if (failed < urls.length) {
+        failedLabels = nextFailed;
+        if (failedLabels.length < urls.length) {
           cache = { feeds, at: Date.now() };
           ctx.saveData(cache);
+          failCount = 0;
+          nextAt = Date.now() + REFRESH_MS;
+        } else {
+          const delay = Math.min(REFRESH_MS, RETRY_STEPS[Math.min(failCount, RETRY_STEPS.length - 1)]);
+          failCount += 1;
+          nextAt = Date.now() + delay;
+          armRetry(delay);
         }
-        nextAt = Date.now() + (failed === urls.length ? RETRY_MS : REFRESH_MS);
         draw();
       } finally {
         busy = false;
+        if (alive && onlinePending) {
+          onlinePending = false;
+          if (failedLabels.length && !ctx.isPaused()) refresh();
+        }
       }
     }
+
+    function onOnline() {
+      if (!alive) return;
+      if (failedLabels.length || !Object.keys(cache.feeds).length) {
+        failCount = 0;
+        nextAt = 0;
+        clearTimeout(retryTimer);
+        retryTimer = 0;
+        if (busy) onlinePending = true;
+        else if (!ctx.isPaused()) refresh();
+      }
+    }
+    window.addEventListener('online', onOnline);
+
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!alive) return;
+      if (paused) {
+        clearTimeout(retryTimer);
+        retryTimer = 0;
+        return;
+      }
+      if (Date.now() >= nextAt) refresh();
+      else {
+        updateTimes();
+        if (failedLabels.length === urls.length) armRetry(nextAt - Date.now());
+      }
+    });
 
     if (Object.keys(cache.feeds).length) draw();
     else message('불러오는 중…');
@@ -220,10 +296,14 @@ export default {
       if (Date.now() >= nextAt) refresh();
       else updateTimes();
     }, TICK_MS);
-    if (Date.now() >= nextAt) refresh();
+    if (!ctx.isPaused() && Date.now() >= nextAt) refresh();
     return () => {
       alive = false;
       clearInterval(timer);
+      clearTimeout(retryTimer);
+      flashTimers.forEach(clearTimeout);
+      window.removeEventListener('online', onOnline);
+      unsubPause?.();
     };
   },
 };

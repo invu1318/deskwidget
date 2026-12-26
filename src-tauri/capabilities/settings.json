@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "설정창용 권한. 부팅 시 실행과 파일·폴더 선택, 확인 창은 설정창에서만 쓴다.",
+  "windows": ["settings"],
+  "permissions": [
+    "core:default",
+    "autostart:default",
+    "dialog:default"
+  ]
+}

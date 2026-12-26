@@ -2,6 +2,7 @@ import { getJson, locate } from '../geo.js';
 
 const REFRESH_MS = 30 * 60 * 1000;
 const RETRY_BASE_MS = 2 * 60 * 1000;
+const RETRY_STEPS = [15000, 30000, 60000, 120000, 300000];
 const SYNODIC_MS = 29.530588853 * 86400000;
 const NEW_MOON_EPOCH = Date.UTC(2000, 0, 6, 18, 14, 0);
 
@@ -102,10 +103,23 @@ export default {
     const city = String(ctx.options.city ?? '').trim();
     let alive = true;
     let busy = false;
-    let state = ctx.data?.city === city ? ctx.data : { city };
+    const cached = ctx.data?.city === city ? ctx.data : null;
+    const cachedGeo =
+      cached?.geo && typeof cached.geo.name === 'string' && cached.geo.name && typeof cached.geo.latitude === 'number' && typeof cached.geo.longitude === 'number'
+        ? cached.geo
+        : null;
+    let state = {
+      city,
+      ...(cachedGeo ? { geo: cachedGeo } : {}),
+      ...(cachedGeo && cached?.sun && typeof cached.sun === 'object' ? { sun: cached.sun } : {}),
+    };
     let failed = false;
+    let notFound = false;
     let failCount = 0;
     let nextRetryAt = 0;
+    let retryTimer = 0;
+    let onlinePending = false;
+    let view = null;
 
     function message(text) {
       const msg = document.createElement('div');
@@ -114,26 +128,14 @@ export default {
       root.replaceChildren(msg);
     }
 
-    function draw() {
-      const { geo, sun } = state;
-      if (!sun) return;
-      const nowMs = Date.now();
-      const cityToday = cityDateKey(nowMs, sun.utcOffset);
-      const sameDay = Boolean(sun.date) && sun.date === cityToday;
-
+    function ensureView() {
+      if (view) return view;
       const place = document.createElement('div');
       place.className = 'place';
-      place.textContent = geo.name;
-      if (failed || !sameDay) {
-        const stale = document.createElement('span');
-        stale.className = 'stale';
-        stale.textContent = failed ? '  · 새로고침 실패' : '  · 이전 날짜';
-        place.append(stale);
-      }
-
-      const rise = parseIsoLocal(sun.sunrise);
-      const set = parseIsoLocal(sun.sunset);
-      const dayMin = rise && set ? (set.ms - rise.ms) / 60000 : NaN;
+      const placeName = document.createElement('span');
+      const stale = document.createElement('span');
+      stale.className = 'stale';
+      place.append(placeName, stale);
 
       const solar = document.createElement('div');
       solar.className = 'solar';
@@ -143,23 +145,17 @@ export default {
       const riseEl = document.createElement('div');
       riseEl.className = 'slot rise';
       riseEl.innerHTML = '<span class="cap">일출</span><span class="time"></span>';
-      riseEl.querySelector('.time').textContent = rise ? rise.text : '--:--';
+      const riseTime = riseEl.querySelector('.time');
       const setEl = document.createElement('div');
       setEl.className = 'slot set';
       setEl.innerHTML = '<span class="cap">일몰</span><span class="time"></span>';
-      setEl.querySelector('.time').textContent = set ? set.text : '--:--';
+      const setTime = setEl.querySelector('.time');
       pair.append(riseEl, setEl);
 
       const bar = document.createElement('div');
       bar.className = 'bar';
       const fill = document.createElement('div');
       fill.className = 'fill';
-      let ratio = 0;
-      if (sameDay && rise && set && set.ms > rise.ms && typeof sun.utcOffset === 'number') {
-        const cityNowMs = nowMs + sun.utcOffset * 1000;
-        ratio = Math.max(0, Math.min(1, (cityNowMs - rise.ms) / (set.ms - rise.ms)));
-      }
-      fill.style.width = `${Math.round(ratio * 100)}%`;
       bar.append(fill);
 
       const len = document.createElement('div');
@@ -167,40 +163,86 @@ export default {
       const lenCap = document.createElement('span');
       lenCap.textContent = '낮 길이';
       const lenVal = document.createElement('strong');
-      lenVal.textContent = formatDuration(dayMin);
       len.append(lenCap, lenVal);
 
       solar.append(pair, bar, len);
 
-      const phase = moonPhase(nowMs, sun.utcOffset);
       const moon = document.createElement('div');
       moon.className = 'moon';
       const glyph = document.createElement('span');
       glyph.className = 'glyph';
-      glyph.textContent = phase.glyph;
       const mname = document.createElement('span');
       mname.className = 'mname';
-      mname.textContent = phase.name;
       const millum = document.createElement('span');
       millum.className = 'millum';
-      millum.textContent = `밝기 ${phase.illum}%`;
       moon.append(glyph, mname, millum);
 
-      root.replaceChildren(place, solar, moon);
+      view = { place, placeName, stale, solar, moon, riseTime, setTime, fill, lenVal, glyph, mname, millum };
+      return view;
+    }
+
+    function scheduleRetry(delay) {
+      clearTimeout(retryTimer);
+      nextRetryAt = Date.now() + delay;
+      retryTimer = setTimeout(() => {
+        retryTimer = 0;
+        if (!alive || notFound || ctx.isPaused()) return;
+        refresh();
+      }, delay);
+    }
+
+    function draw() {
+      const { geo, sun } = state;
+      if (!geo?.name || !sun) return;
+      const nowMs = Date.now();
+      const cityToday = cityDateKey(nowMs, sun.utcOffset);
+      const sameDay = Boolean(sun.date) && sun.date === cityToday;
+
+      const v = ensureView();
+      if (!v.place.isConnected) root.replaceChildren(v.place, v.solar, v.moon);
+
+      v.placeName.textContent = geo.name;
+      v.stale.hidden = !failed && sameDay;
+      v.stale.textContent = failed ? '  · 새로고침 실패' : !sameDay ? '  · 이전 날짜' : '';
+
+      const rise = parseIsoLocal(sun.sunrise);
+      const set = parseIsoLocal(sun.sunset);
+      const dayMin = rise && set ? (set.ms - rise.ms) / 60000 : NaN;
+
+      v.riseTime.textContent = rise ? rise.text : '--:--';
+      v.setTime.textContent = set ? set.text : '--:--';
+
+      let ratio = 0;
+      if (sameDay && rise && set && set.ms > rise.ms && typeof sun.utcOffset === 'number') {
+        const cityNowMs = nowMs + sun.utcOffset * 1000;
+        ratio = Math.max(0, Math.min(1, (cityNowMs - rise.ms) / (set.ms - rise.ms)));
+      }
+      v.fill.style.width = `${Math.round(ratio * 100)}%`;
+      v.lenVal.textContent = formatDuration(dayMin);
+
+      const phase = moonPhase(nowMs, sun.utcOffset);
+      v.glyph.textContent = phase.glyph;
+      v.mname.textContent = phase.name;
+      v.millum.textContent = `밝기 ${phase.illum}%`;
     }
 
     async function refresh() {
       if (busy || !alive) return;
       busy = true;
+      clearTimeout(retryTimer);
+      retryTimer = 0;
       try {
         if (!state.geo) {
           const geo = await locate(city);
           if (!alive) return;
           if (!geo) {
+            notFound = true;
+            failed = false;
             message(`'${city}'을(를) 찾을 수 없어요.\n설정에서 도시 이름을 확인해 주세요.`);
             root.firstChild.style.whiteSpace = 'pre-line';
             return;
           }
+          notFound = false;
           state = { city, geo };
         }
         const sun = await fetchSun(state.geo);
@@ -216,8 +258,9 @@ export default {
       } catch {
         if (!alive) return;
         failed = true;
+        const delay = Math.min(REFRESH_MS, RETRY_STEPS[Math.min(failCount, RETRY_STEPS.length - 1)]);
         failCount += 1;
-        nextRetryAt = Date.now() + Math.min(REFRESH_MS, RETRY_BASE_MS * 2 ** Math.min(failCount - 1, 4));
+        scheduleRetry(delay);
         if (state.sun) draw();
         else {
           message('일출·일몰 정보를 불러오지 못했어요.\n인터넷 연결을 확인해 주세요.');
@@ -225,6 +268,10 @@ export default {
         }
       } finally {
         busy = false;
+        if (alive && onlinePending) {
+          onlinePending = false;
+          if (!notFound && (failed || !state.sun) && !ctx.isPaused()) refresh();
+        }
       }
     }
 
@@ -232,15 +279,46 @@ export default {
       message('설정에서 도시를 입력해 주세요.');
       return () => {};
     }
+
+    function onOnline() {
+      if (!alive || notFound) return;
+      if (failed || !state.sun) {
+        failCount = 0;
+        nextRetryAt = 0;
+        clearTimeout(retryTimer);
+        retryTimer = 0;
+        if (busy) onlinePending = true;
+        else if (!ctx.isPaused()) refresh();
+      }
+    }
+    window.addEventListener('online', onOnline);
+
+    const unsubPause = ctx.onPauseChange?.((paused) => {
+      if (!alive || paused || notFound) return;
+      const nowMs = Date.now();
+      if (!state.sun || failed) {
+        if (!busy && nowMs >= nextRetryAt) refresh();
+      } else {
+        const staleDay = !state.sun.date || state.sun.date !== cityDateKey(nowMs, state.sun.utcOffset);
+        if (staleDay && !busy && nowMs >= nextRetryAt) refresh();
+        draw();
+      }
+    });
+
     if (state.sun) draw();
     else message('불러오는 중…');
     refresh();
     const fetchTimer = setInterval(() => {
-      if (!ctx.isPaused()) refresh();
+      if (!ctx.isPaused() && !notFound) refresh();
     }, REFRESH_MS);
     const tickTimer = setInterval(() => {
-      if (ctx.isPaused() || !state.sun) return;
+      if (ctx.isPaused() || notFound) return;
       const nowMs = Date.now();
+      if (!state.sun || failed) {
+        if (!busy && nowMs >= nextRetryAt) refresh();
+        if (state.sun) draw();
+        return;
+      }
       const staleDay = !state.sun.date || state.sun.date !== cityDateKey(nowMs, state.sun.utcOffset);
       if (staleDay && !busy && nowMs >= nextRetryAt) refresh();
       draw();
@@ -249,6 +327,9 @@ export default {
       alive = false;
       clearInterval(fetchTimer);
       clearInterval(tickTimer);
+      clearTimeout(retryTimer);
+      window.removeEventListener('online', onOnline);
+      unsubPause?.();
     };
   },
 };
