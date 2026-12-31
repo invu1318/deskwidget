@@ -15,7 +15,8 @@
 //   mount(root, ctx)  root(#panel, class="k-<kind>") 안에 화면을 그린다. 정리 함수를 돌려준다.
 //             ctx.options   defaults에 저장된 값을 덮은 설정값
 //             ctx.data      이 위젯이 저장해 둔 내용(없으면 null)
-//             ctx.saveData(data)  내용 저장. 설정이 바뀌어 다시 mount될 때도 이어진다.
+//             ctx.saveData(data)  내용 저장. 설정이 바뀌어 다시 mount될 때도 이어진다. 실패하면 위젯에 알림이 뜬다.
+//             ctx.onFlush(fn)  앱이 끝나거나 페이지가 닫히기 직전에 fn()을 부른다. 미뤄 둔 저장이 있으면 이때 saveData를 부른다.
 //             ctx.widget    위젯 전체 정보(id, name 등)
 //             ctx.isPaused()  전체화면 앱이 떠 있거나 위젯이 숨겨져 있으면 true. 주기 작업은 이때 건너뛴다.
 //             ctx.onPauseChange(fn)  일시정지 상태가 바뀔 때 fn(paused)를 부른다. 해제 함수를 돌려주며 unmount 시 자동 정리된다.

@@ -1,6 +1,7 @@
 //! 자동 업데이트. GitHub Releases의 latest.json에서 새 버전을 확인하고, 물어본 뒤 설치한다.
 
 use crate::menu::ask;
+use crate::widgets::Closing;
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -163,9 +164,29 @@ async fn run(app: &AppHandle, guard: &mut CheckGuard<'_>, confirmed: &mut bool) 
     let bytes = retry_transient(&RETRY_DELAYS, || update.download(|_, _| {}, || {}))
         .await
         .map_err(|e| e.to_string())?;
-    crate::widgets::persist(app)?;
+    // 내려받는 동안 적은 내용까지 저장하고, 설치가 시작될 때까지 위젯을 잠가 둔다. 설치하지 않으면 `closing`이 버려지며 풀린다.
+    let closing = Closing::begin(app).ok_or("앱을 종료하는 중입니다.")?;
+    if let Err(e) = closing.save().await {
+        let question = app
+            .dialog()
+            .message(format!("마지막 변경 내용을 저장하지 못했습니다. 지금 설치하면 사라질 수 있습니다.\n\n{e}"))
+            .title(TITLE)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom("설치".into(), "취소".into()));
+        if !ask(question).await {
+            return Ok(());
+        }
+    }
     // Windows에서는 설치 프로그램을 띄운 뒤 앱이 종료되고, 설치가 끝나면 다시 실행된다.
-    update.install(bytes).map_err(|e| e.to_string())?;
+    if let Err(e) = update.install(bytes) {
+        // 플러그인이 창과 트레이 아이콘을 먼저 정리한 뒤라, 앱을 다시 시작해야 화면이 돌아온다.
+        let message = app
+            .dialog()
+            .message(format!("업데이트를 설치하지 못했습니다. 지금 버전으로 다시 시작합니다.\n\n{e}"))
+            .title(TITLE)
+            .kind(MessageDialogKind::Error);
+        ask(message).await;
+    }
     app.restart();
 }
 

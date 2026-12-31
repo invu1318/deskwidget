@@ -24,6 +24,8 @@
   let kind = $state('web');
   let source = $state('');
   let error = $state('');
+  // 설정 파일을 온전히 읽지 못했을 때의 안내
+  let recovery = $state(null);
 
   // 위젯별 저장을 직렬화하고 슬라이더 변경은 최신 값으로 합쳐 쓰기 폭주와 순서 꼬임을 막는다.
   const saveQueues = new Map();
@@ -47,6 +49,7 @@
     }
     widgets = next;
     editMode = await invoke('get_edit_mode');
+    recovery = await invoke('get_recovery');
   }
 
   async function run(task) {
@@ -66,11 +69,10 @@
     const task = q.inFlight.then(async () => {
       const target = widgets.find((item) => item.id === id);
       if (!target) return;
-      const draft = { ...$state.snapshot(target), ...patch };
       q.active = patch;
       error = '';
       try {
-        await invoke('update_widget', { widget: draft });
+        await invoke('update_widget', { id, patch });
         const latest = widgets.find((item) => item.id === id);
         if (latest) {
           for (const [k, v] of Object.entries(patch)) {
@@ -126,11 +128,10 @@
       const nextPatch = buildPatch(base);
       if (!nextPatch && !sliderPatch) return false;
       const patch = sliderPatch ? { ...sliderPatch, ...(nextPatch ?? {}) } : nextPatch;
-      const draft = { ...$state.snapshot(target), ...patch };
       if (sliderPatch) q.active = sliderPatch;
       error = '';
       try {
-        await invoke('update_widget', { widget: draft });
+        await invoke('update_widget', { id, patch });
         const latest = widgets.find((item) => item.id === id);
         if (latest) {
           for (const [k, v] of Object.entries(patch)) {
@@ -182,6 +183,12 @@
       saveQueues.delete(w.id);
       await invoke('remove_widget', { id: w.id });
       await refresh();
+    });
+
+  const dismissRecovery = () =>
+    run(async () => {
+      await invoke('dismiss_recovery');
+      recovery = await invoke('get_recovery');
     });
 
   const toggleEdit = () => run(() => invoke('set_edit_mode', { on: !editMode }));
@@ -406,6 +413,30 @@
   <section class="main">
     {#if editMode}
       <p class="hint">위젯을 끌어서 옮기고, 가장자리나 모서리를 끌어서 크기를 바꾸세요. '편집 끝내기'를 누르면 위치가 저장됩니다.</p>
+    {/if}
+    {#if recovery}
+      <div class="error recovery" role="alert">
+        <div class="grow">
+          <p>{recovery.message}</p>
+          {#if recovery.unpreserved}
+            <p>읽지 못한 원본을 아직 따로 보관하지 못했어요. 보관할 때까지 바뀐 내용을 저장하지 않아요.</p>
+          {:else if recovery.files.length}
+            <p>읽지 못한 원본은 여기에 보관했어요.</p>
+            {#each recovery.files as file}
+              <p class="path">{file}</p>
+            {/each}
+          {/if}
+          {#if recovery.backups.length}
+            <p>그때 남아 있던 온전한 백업은 여기에 보관했어요.</p>
+            {#each recovery.backups as file}
+              <p class="path">{file}</p>
+            {/each}
+          {/if}
+        </div>
+        {#if !recovery.unpreserved}
+          <button class="btn compact" onclick={dismissRecovery}>확인</button>
+        {/if}
+      </div>
     {/if}
     {#if error}
       <p class="error">{error}</p>
@@ -961,6 +992,10 @@
     background: color-mix(in srgb, var(--danger) 14%, rgba(18, 20, 26, 0.35));
     color: var(--danger);
   }
+  .recovery { display: flex; align-items: flex-start; gap: 12px; }
+  .recovery p { margin: 0; }
+  .recovery p + p { margin-top: 4px; }
+  .recovery .path { user-select: text; overflow-wrap: anywhere; color: var(--text); font-size: 13px; }
   .items::-webkit-scrollbar,
   .main::-webkit-scrollbar { width: 6px; }
   .items::-webkit-scrollbar-thumb,

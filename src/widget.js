@@ -2,6 +2,7 @@
 // 로컬 파일은 asset 프로토콜로, URL은 그대로 표시한다. mp4/webm은 소리 없이 반복 재생한다.
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { createSaver } from './saver.js';
 import { kinds, optionsOf } from './widgets/index.js';
 
 const id = new URLSearchParams(location.search).get('id');
@@ -14,7 +15,7 @@ const memo = $('memo');
 const panel = $('panel');
 const statusEl = $('status');
 const statusText = $('status-text');
-const memoError = $('memo-error');
+const saveError = $('save-error');
 const VIDEO_EXT = /\.(mp4|webm)$/i;
 const toSrc = (source) => (/^https?:\/\//i.test(source) ? source : convertFileSrc(source));
 
@@ -34,7 +35,18 @@ let contentSeq = 0;
 let imgToken = 0;
 let unmountPanel = null;
 const pauseListeners = new Set();
-// 패널 위젯의 내용은 이 페이지가 주인이라, 처음 한 번만 앱에서 받아 온다.
+const flushListeners = new Set();
+// 앱이 이 페이지에 매긴 번호. 새로 고침하면 커져서, 앞 페이지의 늦은 저장이 새 페이지의 저장을 덮지 못한다.
+let page = 0;
+const opened = invoke('open_page').then((number) => {
+  page = number;
+});
+// 메모와 패널 위젯의 내용은 이 페이지가 주인이다. 페이지 하나가 위젯 하나라 저장할 내용도 한 가지다.
+const saver = createSaver((command, args) => invoke(command, { ...args, page }), {
+  onSaved: () => hideSaveError(),
+  onFailed: () => showSaveError(),
+});
+// 패널 위젯의 내용은 처음 한 번만 앱에서 받아 온다.
 let panelData;
 
 function show(element) {
@@ -101,6 +113,7 @@ function unmountCurrentPanel() {
   unmountPanel?.();
   unmountPanel = null;
   pauseListeners.clear();
+  flushListeners.clear();
 }
 
 function mountPanel(kind, widget) {
@@ -122,7 +135,10 @@ function mountPanel(kind, widget) {
       data: panelData,
       saveData(data) {
         panelData = data;
-        return invoke('set_widget_data', { id, data });
+        return saver.save('set_widget_data', { id, data });
+      },
+      onFlush(fn) {
+        flushListeners.add(fn);
       },
       isPaused: () => paused,
       onPauseChange(fn) {
@@ -199,38 +215,41 @@ function nextSlide() {
   }, 450);
 }
 
-let memoTimer = 0;
-let memoDirty = false;
-let memoErrorTimer = 0;
+let saveErrorTimer = 0;
 
-function hideMemoError() {
-  clearTimeout(memoErrorTimer);
-  memoErrorTimer = 0;
-  memoError.hidden = true;
+function hideSaveError() {
+  clearTimeout(saveErrorTimer);
+  saveErrorTimer = 0;
+  saveError.hidden = true;
 }
 
-function showMemoError() {
-  memoError.hidden = false;
-  clearTimeout(memoErrorTimer);
-  memoErrorTimer = setTimeout(() => {
-    memoErrorTimer = 0;
-    memoError.hidden = true;
+function showSaveError() {
+  saveError.hidden = false;
+  clearTimeout(saveErrorTimer);
+  saveErrorTimer = setTimeout(() => {
+    saveErrorTimer = 0;
+    saveError.hidden = true;
   }, 3500);
 }
+
+let memoTimer = 0;
+let memoDirty = false;
 
 function flushMemo() {
   clearTimeout(memoTimer);
   memoTimer = 0;
-  if (!memoDirty || memo.hidden) return;
-  const text = memo.value;
-  memoDirty = false;
-  invoke('set_memo_text', { id, text }).then(
-    () => hideMemoError(),
-    () => {
-      if (memo.value === text) memoDirty = true;
-      showMemoError();
-    },
-  );
+  if (memoDirty) {
+    memoDirty = false;
+    saver.save('set_memo_text', { id, text: memo.value });
+  } else {
+    saver.flush();
+  }
+}
+
+// 아직 저장을 요청하지 않은 내용(입력 중인 메모, 패널이 미뤄 둔 동작)을 모아 저장을 요청한다.
+function collectEdits() {
+  for (const fn of [...flushListeners]) fn();
+  flushMemo();
 }
 
 memo.addEventListener('input', () => {
@@ -242,6 +261,7 @@ memo.addEventListener('blur', flushMemo);
 
 async function load() {
   const myFetch = ++fetchSeq;
+  await opened;
   const widget = await invoke('get_widget', { id });
   if (myFetch !== fetchSeq || !widget) return;
 
@@ -263,12 +283,6 @@ async function load() {
   clearFade();
   unmountCurrentPanel();
   clearStatus();
-  if (widget.kind !== 'memo') {
-    clearTimeout(memoTimer);
-    memoTimer = 0;
-    memoDirty = false;
-    hideMemoError();
-  }
 
   if (!isVideo) {
     video.removeAttribute('src');
@@ -384,15 +398,37 @@ document.addEventListener('visibilitychange', () => {
 });
 
 addEventListener('pagehide', () => {
-  flushMemo();
+  collectEdits();
+  saver.sendNow();
   clearInterval(slideTimer);
   slideTimer = 0;
   clearInterval(clockTimer);
   clockTimer = 0;
   clearFade();
-  hideMemoError();
+  hideSaveError();
   unmountCurrentPanel();
 });
+
+// 남은 내용이 모두 저장됐는지 돌려준다.
+async function saveAll() {
+  let saved;
+  do {
+    collectEdits();
+    saved = await saver.flush();
+  } while (saved && memoDirty);
+  return saved;
+}
+
+// 앱이 끝나거나 업데이트되기 전에 Rust 쪽이 부른다. 더 고치지 못하게 잠그고, 남은 내용을 저장한 결과를 알린다.
+// 끝내지 않기로 하면 Rust 쪽이 잠금을 푼다.
+window.__deskwidgetFlush = (token) => {
+  // 고치던 입력 칸은 포커스를 잃을 때 내용을 확정한다.
+  document.activeElement?.blur();
+  document.body.inert = true;
+  saveAll()
+    .catch(() => false)
+    .then((saved) => invoke('edits_flushed', { token, saved }));
+};
 
 listen('playback-paused', (event) => {
   remotePauseSynced = true;

@@ -2,7 +2,7 @@
 //! 웹 위젯은 WebView2 기본 메뉴 아래에 같은 항목을 덧붙인다.
 
 use crate::config::{Layer, WidgetKind};
-use crate::widgets;
+use crate::widgets::{self, WidgetPatch};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, WebviewWindow, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind};
@@ -115,19 +115,20 @@ async fn run(app: &AppHandle, id: &str, action: &str) -> Result<(), String> {
         }
         _ => {}
     }
-    let mut w = widgets::find(app, id).ok_or("위젯을 찾을 수 없습니다.")?;
+    let w = widgets::find(app, id).ok_or("위젯을 찾을 수 없습니다.")?;
+    let mut patch = WidgetPatch::default();
     match action {
-        "lock" => w.locked = !w.locked,
-        "top" => w.layer = if w.layer == Layer::Top { Layer::Desktop } else { Layer::Top },
-        "click" => w.click_through = !w.click_through,
-        "mobile" => w.mobile = !w.mobile,
-        "hide" => w.visible = false,
+        "lock" => patch.locked = Some(!w.locked),
+        "top" => patch.layer = Some(if w.layer == Layer::Top { Layer::Desktop } else { Layer::Top }),
+        "click" => patch.click_through = Some(!w.click_through),
+        "mobile" => patch.mobile = Some(!w.mobile),
+        "hide" => patch.visible = Some(false),
         other => match other.strip_prefix("opacity:").and_then(|p| p.parse::<f64>().ok()) {
-            Some(percent) => w.opacity = percent / 100.0,
+            Some(percent) => patch.opacity = Some(percent / 100.0),
             None => return Ok(()),
         },
     }
-    widgets::apply_update(app, w)?;
+    widgets::apply_update(app, id, patch)?;
     widgets::notify_changed(app);
     Ok(())
 }

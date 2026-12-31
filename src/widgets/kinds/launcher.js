@@ -48,7 +48,7 @@ export default {
     const timers = [];
     let alive = true;
     for (const it of items) {
-      const label = (it.name || it.target).trim();
+      const label = it.name?.trim() || it.target.trim();
       const tile = document.createElement('button');
       tile.className = 'tile';
       tile.title = it.target;

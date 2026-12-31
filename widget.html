@@ -55,7 +55,7 @@
         font: 14px/1.5 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', sans-serif;
         text-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
       }
-      #memo-error {
+      #save-error {
         position: fixed; right: 12px; bottom: 12px; z-index: 5; pointer-events: none;
         padding: 6px 12px; border-radius: 99px;
         border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
@@ -114,7 +114,7 @@
     <div id="panel" hidden></div>
     <div id="status" role="status" hidden><span id="status-text"></span></div>
     <textarea id="memo" placeholder="여기에 메모를 적으세요" spellcheck="false" hidden></textarea>
-    <div id="memo-error" role="status" hidden>메모를 저장하지 못했어요</div>
+    <div id="save-error" role="status" hidden>바뀐 내용을 저장하지 못했어요</div>
     <script type="module" src="/src/widget.js"></script>
   </body>
 </html>

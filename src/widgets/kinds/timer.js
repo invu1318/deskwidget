@@ -1,23 +1,7 @@
 const pad = (n) => String(n).padStart(2, '0');
 
-function beep() {
-  try {
-    const ac = new AudioContext();
-    ac.resume();
-    const gain = ac.createGain();
-    gain.connect(ac.destination);
-    [0, 0.25, 0.5].forEach((at) => {
-      const osc = ac.createOscillator();
-      osc.frequency.value = 880;
-      osc.connect(gain);
-      gain.gain.setValueAtTime(0.15, ac.currentTime + at);
-      gain.gain.setValueAtTime(0, ac.currentTime + at + 0.15);
-      osc.start(ac.currentTime + at);
-      osc.stop(ac.currentTime + at + 0.16);
-    });
-    setTimeout(() => ac.close(), 1500);
-  } catch {}
-}
+// 설정이 바뀌어 다시 mount돼도 이어지는 상태. 페이지 하나가 위젯 하나다.
+let state = null;
 
 export default {
   kind: 'timer',
@@ -55,27 +39,34 @@ export default {
     const breakLen = mins(ctx.options.breakMinutes, 5) * 60000;
     const length = (phase) => (phase === 'focus' ? focusLen : breakLen);
 
-    // phase, running, endAt(실행 중 종료 시각), left(멈춘 동안 남은 ms)
+    // phase, running, endAt(실행 중 종료 시각, 저장용), left(멈춘 동안 남은 ms)
+    // end(실행 중 종료 시각)는 performance.now() 기준이다. 시스템 시계를 고쳐도 흔들리지 않고, Windows에서는 절전 시간도 센다.
     let dirty = false;
-    const s = ctx.data?.phase
-      ? { ...ctx.data }
-      : { phase: 'focus', running: false, endAt: 0, left: focusLen, configuredFocus: focusLen, configuredBreak: breakLen };
+    if (!state) {
+      state = ctx.data?.phase
+        ? { ...ctx.data }
+        : { phase: 'focus', running: false, endAt: 0, left: focusLen, configuredFocus: focusLen, configuredBreak: breakLen };
+      if (state.running) state.end = performance.now() + state.endAt - Date.now();
+    }
+    const s = state;
+
+    // run, turn: 몇 번째 실행의 몇 단계까지 끝났는지. 앱이 같은 단계의 알람을 두 번 울리지 않게 한다.
+    const newRun = () => Object.assign(s, { run: (s.run ?? 0) + 1, turn: 0 });
+    const restartPhase = (len) => {
+      s.left = len;
+      newRun();
+      dirty = true;
+    };
 
     const hasConfigured = typeof s.configuredFocus === 'number' && typeof s.configuredBreak === 'number';
     if (!s.running) {
       const curLen = length(s.phase);
       if (hasConfigured) {
         const prevLen = s.phase === 'focus' ? s.configuredFocus : s.configuredBreak;
-        if (prevLen !== curLen) {
-          s.left = curLen;
-          dirty = true;
-        }
+        if (prevLen !== curLen) restartPhase(curLen);
       } else {
         const defaultLen = s.phase === 'focus' ? 25 * 60000 : 5 * 60000;
-        if ((s.left === defaultLen && curLen !== defaultLen) || s.left > curLen) {
-          s.left = curLen;
-          dirty = true;
-        }
+        if ((s.left === defaultLen && curLen !== defaultLen) || s.left > curLen) restartPhase(curLen);
       }
     }
     if (s.configuredFocus !== focusLen || s.configuredBreak !== breakLen) {
@@ -84,7 +75,11 @@ export default {
       dirty = true;
     }
 
-    const save = () => ctx.saveData({ ...s });
+    const save = () => {
+      const { end, ...data } = s;
+      if (s.running) data.endAt = Math.round(Date.now() + end - performance.now());
+      ctx.saveData(data);
+    };
     if (dirty) save();
 
     const phaseEl = document.createElement('div');
@@ -105,32 +100,9 @@ export default {
 
     let alive = true;
     let tickTimer = 0;
-    let alarmTimer = 0;
 
-    function scheduleAlarm() {
-      clearTimeout(alarmTimer);
-      alarmTimer = 0;
-      if (!alive || !s.running) return;
-      const delay = Math.min(2147483647, Math.max(0, s.endAt - Date.now()));
-      alarmTimer = setTimeout(() => {
-        alarmTimer = 0;
-        if (!alive || !s.running) return;
-        remaining();
-        scheduleAlarm();
-        if (!ctx.isPaused()) draw();
-      }, delay);
-    }
-
-    function syncTimers() {
-      if (!alive || !s.running) {
-        clearInterval(tickTimer);
-        tickTimer = 0;
-        clearTimeout(alarmTimer);
-        alarmTimer = 0;
-        return;
-      }
-      scheduleAlarm();
-      if (ctx.isPaused()) {
+    function syncTicks() {
+      if (!alive || !s.running || ctx.isPaused()) {
         clearInterval(tickTimer);
         tickTimer = 0;
       } else if (!tickTimer) {
@@ -138,27 +110,28 @@ export default {
       }
     }
 
+    // 단계가 끝나면 앱(src-tauri/src/timer.rs)이 알람을 울리고 다음 단계를 저장한다. 여기서는 같은 계산으로 화면만 넘긴다.
     function remaining() {
       if (!s.running) return s.left;
-      const now = Date.now();
-      if (s.endAt <= now) {
+      const now = performance.now();
+      if (s.end <= now) {
         // 페이지가 오래 멈춰 있었어도 O(1) 나머지 연산으로 지나간 단계를 한 번에 따라잡는다.
         const nextPhase = s.phase === 'focus' ? 'break' : 'focus';
-        const curLen = length(s.phase);
         const nextLen = length(nextPhase);
-        const cycle = curLen + nextLen;
-        const rem = (now - s.endAt) % cycle;
+        const cycle = length(s.phase) + nextLen;
+        const late = now - s.end;
+        const rem = late % cycle;
+        s.turn = (s.turn ?? 0) + Math.floor(late / cycle) * 2;
         if (rem < nextLen) {
+          s.turn += 1;
           s.phase = nextPhase;
-          s.endAt = now + (nextLen - rem);
+          s.end = now + (nextLen - rem);
         } else {
-          s.endAt = now + (cycle - rem);
+          s.turn += 2;
+          s.end = now + (cycle - rem);
         }
-        if (ctx.options.sound) beep();
-        save();
-        scheduleAlarm();
       }
-      return s.endAt - now;
+      return s.end - now;
     }
 
     function draw() {
@@ -177,12 +150,12 @@ export default {
         s.left = Math.max(0, remaining());
         s.running = false;
       } else {
-        s.endAt = Date.now() + s.left;
+        s.end = performance.now() + s.left;
         s.running = true;
       }
       save();
       draw();
-      syncTimers();
+      syncTicks();
     };
     reset.onclick = () => {
       Object.assign(s, {
@@ -193,24 +166,26 @@ export default {
         configuredFocus: focusLen,
         configuredBreak: breakLen,
       });
+      newRun();
       save();
       draw();
-      syncTimers();
+      syncTicks();
     };
 
     const unsubPause = ctx.onPauseChange?.((paused) => {
       if (!alive) return;
-      syncTimers();
+      syncTicks();
       if (!paused) draw();
     });
 
     draw();
-    syncTimers();
+    syncTicks();
     return () => {
       alive = false;
       clearInterval(tickTimer);
-      clearTimeout(alarmTimer);
       unsubPause?.();
+      // 바뀔 길이로 지나간 단계를 다시 세지 않게 지금 단계까지 맞춰 둔다.
+      remaining();
     };
   },
 };

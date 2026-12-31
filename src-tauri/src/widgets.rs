@@ -1,11 +1,14 @@
 use crate::backdrop;
-use crate::config::{self, Config, Layer, Loaded, Widget, WidgetKind};
+use crate::config::{self, Config, Layer, Loaded, Recovery, Widget, WidgetKind};
 use crate::desktop;
-use std::collections::HashMap;
+use crate::timer;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread::Thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::CheckMenuItem;
 use tauri::webview::PageLoadEvent;
 use tauri::{
@@ -29,8 +32,18 @@ pub struct AppState {
     pub config: Mutex<Config>,
     /// 설정 파일을 쓰는 동안 잡는다. 디스크를 기다리는 동안 config는 풀어 두어야 끌기 도중의 자석 정렬이 멈추지 않는다.
     save_lock: Mutex<()>,
-    /// 읽지 못한 설정 파일을 아직 따로 남기지 못했다. 남기기 전에는 저장하지 않는다.
-    unpreserved: AtomicBool,
+    /// 설정을 온전히 읽지 못했을 때의 안내. 원본을 아직 따로 남기지 못했으면, 남기기 전에는 저장하지 않는다.
+    recovery: Mutex<Option<Recovery>>,
+    /// 저장된 타이머 종료 시각이 기준으로 삼은 시계 차이. config를 잠근 채로만 잡는다.
+    clock_offset: Mutex<i64>,
+    /// `ring_timers`를 도는 스레드. 타이머를 시작하거나 멈추면 깨운다.
+    pub watcher: OnceLock<Thread>,
+    /// 남은 내용을 저장하라고 한 요청 번호 → (창, 저장했는지)를 받을 곳
+    flushes: Mutex<HashMap<u32, mpsc::Sender<(String, bool)>>>,
+    /// 위젯 → 마지막으로 반영한 저장의 순서. config를 잠근 채로만 잡는다.
+    writes: Mutex<HashMap<String, WriteOrder>>,
+    /// 앱을 끝내거나 업데이트를 설치하는 중이라 위젯을 잠가 두었는지. `Closing`이 바꾼다.
+    closing: Mutex<bool>,
     /// 창을 만들고 없애고 숨기는 동작을 하나씩 처리한다. 잡은 쪽이 메인 스레드를 기다리므로 메인 스레드에서는 잡지 않는다.
     window_lock: Mutex<()>,
     pub edit_mode: Mutex<bool>,
@@ -55,7 +68,12 @@ impl AppState {
         Self {
             config: Mutex::new(loaded.config),
             save_lock: Mutex::new(()),
-            unpreserved: AtomicBool::new(loaded.unpreserved),
+            recovery: Mutex::new(loaded.recovery),
+            clock_offset: Mutex::new(timer::clock_offset()),
+            watcher: OnceLock::new(),
+            flushes: Mutex::new(HashMap::new()),
+            writes: Mutex::new(HashMap::new()),
+            closing: Mutex::new(false),
             window_lock: Mutex::new(()),
             edit_mode: Mutex::new(false),
             tray_edit: Mutex::new(None),
@@ -69,20 +87,23 @@ impl AppState {
     }
 }
 
-/// 위젯 창을 편집된 영역 안에 들어가는 영상 비율 크기로 줄인다(왼쪽 위 고정).
+/// 위젯 창을 편집된 영역 안에 들어가는 영상 비율 크기로 줄이고(왼쪽 위 고정), 크기가 바뀌었는지 돌려준다.
 /// 동영상은 비율이 안 맞는 여백을 검게 칠하므로 여백 자체를 없앤다.
-fn snap_to_ratio(app: &AppHandle, id: &str) {
+fn snap_to_ratio(app: &AppHandle, id: &str) -> bool {
     let Some(ratio) = app.state::<AppState>().media_ratio.lock().unwrap().get(id).copied() else {
-        return;
+        return false;
     };
     let mut size = None;
+    let mut changed = false;
     modify(app, id, |w| {
+        let before = (w.width, w.height);
         let (width, height) = (w.width as f64, w.height as f64);
         if width / height > ratio {
             w.width = (height * ratio).round().max(1.0) as u32;
         } else {
             w.height = (width / ratio).round().max(1.0) as u32;
         }
+        changed = before != (w.width, w.height);
         size = Some((PhysicalPosition::new(w.x, w.y), PhysicalSize::new(w.width, w.height)));
     });
     if let (Some((pos, size)), Some(win)) = (size, app.get_webview_window(&widget_label(id))) {
@@ -91,6 +112,7 @@ fn snap_to_ratio(app: &AppHandle, id: &str) {
             apply_shape(&win, &w);
         }
     }
+    changed
 }
 
 /// 위젯 창을 이 위치·크기(물리 픽셀)에 놓고 그때의 배율을 기록한다.
@@ -154,15 +176,31 @@ pub fn is_edit_mode(app: &AppHandle) -> bool {
     *app.state::<AppState>().edit_mode.lock().unwrap()
 }
 
+/// 시계가 고쳐진 만큼 실행 중인 타이머의 종료 시각을 옮기고, 그 양(ms)을 돌려준다.
+/// 종료 시각을 읽거나 저장하기 전에 부른다.
+fn sync_timers(state: &AppState, config: &mut Config) -> i64 {
+    let offset = timer::clock_offset();
+    let delta = offset - std::mem::replace(&mut *state.clock_offset.lock().unwrap(), offset);
+    if delta != 0 {
+        timer::shift(&mut config.widgets, delta);
+    }
+    delta
+}
+
 pub fn persist(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     // 저장 순서를 잡은 뒤에 값을 읽어야 옛 값이 새 값을 덮어쓰지 않는다.
     let _saving = state.save_lock.lock().unwrap();
-    if state.unpreserved.load(Ordering::SeqCst) {
-        config::preserve_original(app)?;
-        state.unpreserved.store(false, Ordering::SeqCst);
+    let unpreserved = state.recovery.lock().unwrap().clone().filter(|r| r.unpreserved);
+    if let Some(mut recovery) = unpreserved {
+        config::preserve_original(app, &mut recovery)?;
+        *state.recovery.lock().unwrap() = Some(recovery);
     }
-    let config = state.config.lock().unwrap().clone();
+    let config = {
+        let mut config = state.config.lock().unwrap();
+        sync_timers(&state, &mut config);
+        config.clone()
+    };
     config::save(app, &config)
 }
 
@@ -258,6 +296,21 @@ fn check_web_url(url: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("http 또는 https 주소만 쓸 수 있습니다.".into())
+    }
+}
+
+/// 웹 위젯이 이 주소로 이동해도 되는지. 링크나 리디렉션도 저장할 때처럼 http/https만 받는다.
+/// 예전에 로컬 파일로 저장해 둔 위젯은 그 파일만 열 수 있다.
+fn may_navigate(url: &Url, saved: &str) -> bool {
+    match url.scheme() {
+        "http" | "https" => true,
+        "about" => url.path() == "blank",
+        "file" => Url::parse(saved)
+            .ok()
+            .filter(|saved| saved.scheme() == "file")
+            .and_then(|saved| saved.to_file_path().ok())
+            .is_some_and(|saved| url.to_file_path().is_ok_and(|path| path == saved)),
+        _ => false,
     }
 }
 
@@ -516,6 +569,29 @@ fn suspend_web(win: &WebviewWindow, on: bool) {
 #[cfg(not(windows))]
 fn suspend_web(_win: &WebviewWindow, _on: bool) {}
 
+/// 페이지(안쪽 프레임 포함)가 `ms-msdt:` 같은 주소로 다른 프로그램을 실행하지 못하게 한다.
+#[cfg(windows)]
+fn block_external_apps(win: &WebviewWindow) {
+    use webview2_com::LaunchingExternalUriSchemeEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_18;
+    use windows::core::Interface;
+
+    let _ = win.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_18>()) else {
+            return;
+        };
+        let handler = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| match args {
+            Some(args) => args.SetCancel(true),
+            None => Ok(()),
+        }));
+        let mut token = 0;
+        let _ = core.add_LaunchingExternalUriScheme(&handler, &mut token);
+    });
+}
+
+#[cfg(not(windows))]
+fn block_external_apps(_win: &WebviewWindow) {}
+
 fn open_widget(app: &AppHandle, w: &Widget) -> Result<(), String> {
     let url = match w.kind {
         WidgetKind::Web => WebviewUrl::External(Url::parse("about:blank").map_err(|e| e.to_string())?),
@@ -525,6 +601,17 @@ fn open_widget(app: &AppHandle, w: &Widget) -> Result<(), String> {
     let mut builder = WebviewWindowBuilder::new(app, widget_label(&w.id), url);
     if has_backdrop(w.kind) && backdrop::effects_enabled() {
         builder = builder.initialization_script(backdrop::INIT_SCRIPT);
+    }
+    if w.kind == WidgetKind::Web {
+        // 새 창을 여는 요청은 처리기를 달지 않으면 Tauri가 모두 막으므로 이동만 살핀다.
+        let (app, id) = (app.clone(), w.id.clone());
+        builder = builder.on_navigation(move |url| {
+            let allowed = find(&app, &id).is_some_and(|w| may_navigate(url, &w.source));
+            if !allowed {
+                eprintln!("웹 위젯이 http·https가 아닌 주소로 가려는 것을 막았습니다: {}", url.scheme());
+            }
+            allowed
+        });
     }
     let win = builder
         .title(&w.name)
@@ -552,6 +639,7 @@ fn open_widget(app: &AppHandle, w: &Widget) -> Result<(), String> {
     }
     if w.kind == WidgetKind::Web {
         crate::menu::attach_web_menu(&win, w.id.clone());
+        block_external_apps(&win);
         load_web(&win, w.mobile, w.source.clone());
     }
     // 숨긴 채 기본 자리(주 모니터)에 만들어진 창을 저장된 자리로 한 번에 옮긴 뒤에 보인다.
@@ -738,26 +826,40 @@ pub fn gather(app: &AppHandle) -> Result<(), String> {
         if let Some(win) = app.get_webview_window(&widget_label(&w.id)) {
             place_widget(&win, &w.id, PhysicalPosition::new(w.x, w.y), PhysicalSize::new(w.width, w.height));
         }
-        if let Some(overlay) = overlay_for(app, &w.id) {
-            let (page, x, y, width, height) = (overlay.clone(), w.x, w.y, w.width as i32, w.height as i32);
-            let _ = overlay.run_on_main_thread(move || {
-                if let Ok(hwnd) = page.hwnd() {
-                    desktop::place(hwnd.0 as isize, x, y, width, height);
-                }
-            });
-        }
+        place_overlay(app, w);
     }
     let saved = persist(app);
     notify_changed(app);
     saved
 }
 
+/// 편집 테두리가 열려 있으면 저장된 위젯 자리에 놓는다.
+fn place_overlay(app: &AppHandle, w: &Widget) {
+    if let Some(overlay) = overlay_for(app, &w.id) {
+        let (page, x, y, width, height) = (overlay.clone(), w.x, w.y, w.width as i32, w.height as i32);
+        let _ = overlay.run_on_main_thread(move || {
+            if let Ok(hwnd) = page.hwnd() {
+                desktop::place(hwnd.0 as isize, x, y, width, height);
+            }
+        });
+    }
+}
+
 /// 탐색기가 다시 시작된 뒤 바탕화면 고정 위젯을 새 바탕화면 창에 다시 고정한다.
+/// 고정된 창은 바탕화면 창이 소유하므로 함께 없어졌을 수 있다. 없어진 창은 저장된 자리에 새로 만든다.
 pub fn repin_all(app: &AppHandle) {
-    let widgets = app.state::<AppState>().config.lock().unwrap().widgets.clone();
+    let state = app.state::<AppState>();
+    let _windows = state.window_lock.lock().unwrap();
+    let widgets = state.config.lock().unwrap().widgets.clone();
     for w in widgets.iter().filter(|w| w.layer == Layer::Desktop) {
-        if let Some(hwnd) = app.get_webview_window(&widget_label(&w.id)).and_then(|win| win.hwnd().ok()) {
-            desktop::set_pinned(hwnd.0 as isize, true);
+        match app.get_webview_window(&widget_label(&w.id)).and_then(|win| win.hwnd().ok()) {
+            Some(hwnd) => desktop::set_pinned(hwnd.0 as isize, true),
+            None if w.visible => {
+                if let Err(e) = open_widget(app, w) {
+                    eprintln!("위젯 '{}'을 다시 열지 못했습니다: {e}", w.name);
+                }
+            }
+            None => {}
         }
     }
 }
@@ -863,6 +965,10 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         let Some((_, id)) = rest.split_once('-') else {
             return;
         };
+        // 마지막 저장 뒤에 옮긴 자리는 남지 않으므로 받지 않는다.
+        if *app.state::<AppState>().closing.lock().unwrap() {
+            return;
+        }
         let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
             return;
         };
@@ -926,6 +1032,8 @@ pub fn get_widgets(app: AppHandle) -> Vec<Widget> {
 
 #[tauri::command]
 pub fn get_widget(app: AppHandle, id: String) -> Option<Widget> {
+    let state = app.state::<AppState>();
+    sync_timers(&state, &mut state.config.lock().unwrap());
     find(&app, &id)
 }
 
@@ -978,40 +1086,85 @@ pub async fn add_widget(app: AppHandle, kind: WidgetKind, source: String) -> Res
     Ok(widget)
 }
 
-#[tauri::command]
-pub async fn update_widget(app: AppHandle, widget: Widget) -> Result<(), String> {
-    apply_update(&app, widget)
+/// 설정창과 우클릭 메뉴가 바꿀 수 있는 값. 있는 것만 반영하고 나머지는 앱 쪽 값을 그대로 둔다.
+/// 종류, 위치·크기, 위젯 화면이 주인인 `data`는 바꿀 수 없다.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetPatch {
+    pub name: Option<String>,
+    pub source: Option<String>,
+    pub opacity: Option<f64>,
+    pub layer: Option<Layer>,
+    pub locked: Option<bool>,
+    pub click_through: Option<bool>,
+    pub visible: Option<bool>,
+    pub mobile: Option<bool>,
+    pub zoom: Option<f64>,
+    pub page_width: Option<u32>,
+    pub offset_x: Option<i32>,
+    pub offset_y: Option<i32>,
+    pub refresh_minutes: Option<u32>,
+    pub radius: Option<u32>,
+    pub slide_seconds: Option<u32>,
+    pub options: Option<serde_json::Value>,
 }
 
-/// 설정창·우클릭 메뉴에서 바꾼 값 반영. 종류와 위치·크기는 앱 쪽 값을 유지한다.
+impl WidgetPatch {
+    fn apply(self, w: &mut Widget) {
+        fn put<T>(field: &mut T, value: Option<T>) {
+            if let Some(value) = value {
+                *field = value;
+            }
+        }
+        put(&mut w.name, self.name);
+        // 메모 내용은 위젯에서만 고친다.
+        if w.kind != WidgetKind::Memo {
+            put(&mut w.source, self.source);
+        }
+        put(&mut w.opacity, self.opacity.map(|v| v.clamp(0.1, 1.0)));
+        put(&mut w.layer, self.layer);
+        put(&mut w.locked, self.locked);
+        put(&mut w.click_through, self.click_through);
+        put(&mut w.visible, self.visible);
+        put(&mut w.mobile, self.mobile);
+        put(&mut w.zoom, self.zoom.map(|v| if v.is_finite() { v.clamp(0.25, 3.0) } else { 1.0 }));
+        put(&mut w.page_width, self.page_width);
+        put(&mut w.offset_x, self.offset_x.map(|v| v.max(0)));
+        put(&mut w.offset_y, self.offset_y.map(|v| v.max(0)));
+        put(&mut w.refresh_minutes, self.refresh_minutes);
+        put(&mut w.radius, self.radius);
+        put(&mut w.slide_seconds, self.slide_seconds.map(|v| v.max(1)));
+        put(&mut w.options, self.options);
+    }
+}
+
+/// 한 번 잠근 채로 바뀐 값만 고치고, 고치기 전과 후를 돌려준다.
+fn patch_widget(config: &Mutex<Config>, id: &str, patch: WidgetPatch) -> Option<(Widget, Widget)> {
+    let mut config = config.lock().unwrap();
+    let w = config.widgets.iter_mut().find(|w| w.id == id)?;
+    let old = w.clone();
+    patch.apply(w);
+    Some((old, w.clone()))
+}
+
+#[tauri::command]
+pub async fn update_widget(app: AppHandle, id: String, patch: WidgetPatch) -> Result<(), String> {
+    apply_update(&app, &id, patch)
+}
+
+/// 설정창·우클릭 메뉴에서 바꾼 값 반영.
 /// 창을 만들 수 있으므로 메인 스레드가 아닌 곳에서 호출해야 한다.
-pub fn apply_update(app: &AppHandle, widget: Widget) -> Result<(), String> {
+pub fn apply_update(app: &AppHandle, id: &str, mut patch: WidgetPatch) -> Result<(), String> {
+    const NOT_FOUND: &str = "위젯을 찾을 수 없습니다.";
     let app = app.clone();
     let state = app.state::<AppState>();
     let _windows = state.window_lock.lock().unwrap();
-    let old = find(&app, &widget.id).ok_or("위젯을 찾을 수 없습니다.")?;
-    // 메모 내용은 위젯에서만 고치므로, 설정창이 가진 옛 내용으로 덮어쓰지 않는다.
-    let source = match old.kind {
-        WidgetKind::Memo => old.source.clone(),
-        kind => normalize_source(kind, &widget.source)?,
-    };
-    let new = Widget {
-        kind: old.kind,
-        source,
-        x: old.x,
-        y: old.y,
-        width: old.width,
-        height: old.height,
-        opacity: widget.opacity.clamp(0.1, 1.0),
-        zoom: if widget.zoom.is_finite() { widget.zoom.clamp(0.25, 3.0) } else { 1.0 },
-        offset_x: widget.offset_x.max(0),
-        offset_y: widget.offset_y.max(0),
-        slide_seconds: widget.slide_seconds.max(1),
-        // data는 위젯 화면이 주인이므로 설정창이 가진 옛 값으로 덮어쓰지 않는다.
-        data: old.data.clone(),
-        ..widget
-    };
-    modify(&app, &new.id, |w| *w = new.clone());
+    if let Some(source) = patch.source.take() {
+        // 파일을 확인하느라 오래 걸릴 수 있어 config를 잠그기 전에 한다. 종류는 바뀌지 않는다.
+        let kind = find(&app, id).ok_or(NOT_FOUND)?.kind;
+        patch.source = Some(normalize_source(kind, &source)?);
+    }
+    let (old, new) = patch_widget(&state.config, id, patch).ok_or(NOT_FOUND)?;
     allow_widget_assets(&app, &new);
 
     match app.get_webview_window(&widget_label(&new.id)) {
@@ -1064,6 +1217,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
     }
     state.media_ratio.lock().unwrap().remove(id);
     state.config.lock().unwrap().widgets.retain(|w| w.id != id);
+    state.writes.lock().unwrap().remove(id);
     persist(app)?;
     notify_changed(app);
     Ok(())
@@ -1080,8 +1234,8 @@ pub async fn set_media_ratio(app: AppHandle, id: String, ratio: Option<f64>) -> 
             None => ratios.remove(&id),
         };
     }
-    if !is_edit_mode(&app) {
-        snap_to_ratio(&app, &id);
+    // 바뀐 것이 없으면 쓰지 않는다. 위젯이 열리기만 해도 저장되면 백업이 까닭 없이 밀려난다.
+    if !is_edit_mode(&app) && snap_to_ratio(&app, &id) {
         persist(&app)?;
     }
     Ok(())
@@ -1107,22 +1261,245 @@ async fn persist_off_thread(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || persist(&app)).await.map_err(|e| e.to_string())?
 }
 
+/// 위젯 페이지가 저장을 보낸 순서: (페이지 번호, 그 페이지의 몇 번째 저장인지).
+type WriteOrder = (u32, u32);
+
+/// 명령은 보낸 순서대로 처리된다는 보장이 없으므로, 더 새 내용이 먼저 닿았으면 그대로 둔다.
+fn store_in_order<T>(
+    config: &mut Config,
+    writes: &mut HashMap<String, WriteOrder>,
+    id: &str,
+    order: WriteOrder,
+    store: impl FnOnce(&mut Widget) -> T,
+) -> Option<T> {
+    let w = config.widgets.iter_mut().find(|w| w.id == id)?;
+    if writes.get(id).is_some_and(|last| *last >= order) {
+        return None;
+    }
+    writes.insert(id.to_string(), order);
+    Some(store(w))
+}
+
 /// 메모 위젯이 입력 내용을 저장한다.
 #[tauri::command]
-pub async fn set_memo_text(app: AppHandle, id: String, text: String) -> Result<(), String> {
-    modify(&app, &id, |w| {
-        if w.kind == WidgetKind::Memo {
-            w.source = text;
-        }
-    });
-    persist_off_thread(app).await
+pub async fn set_memo_text(app: AppHandle, id: String, text: String, page: u32, write: u32) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut config = state.config.lock().unwrap();
+        let mut writes = state.writes.lock().unwrap();
+        store_in_order(&mut config, &mut writes, &id, (page, write), |w| {
+            if w.kind == WidgetKind::Memo {
+                w.source = text;
+            }
+        });
+    }
+    persist_off_thread(app.clone()).await
 }
 
 /// 패널 위젯이 자기 내용(할 일 목록 등)을 저장한다.
 #[tauri::command]
-pub async fn set_widget_data(app: AppHandle, id: String, data: serde_json::Value) -> Result<(), String> {
-    modify(&app, &id, |w| w.data = data);
-    persist_off_thread(app).await
+pub async fn set_widget_data(
+    app: AppHandle,
+    id: String,
+    data: serde_json::Value,
+    page: u32,
+    write: u32,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let ring = {
+        let mut config = state.config.lock().unwrap();
+        sync_timers(&state, &mut config);
+        let mut writes = state.writes.lock().unwrap();
+        store_in_order(&mut config, &mut writes, &id, (page, write), |w| timer::store(w, data, timer::now()))
+    };
+    if ring == Some(true) {
+        timer::ring();
+    }
+    // 다음 알람까지 남은 시간이 달라졌을 수 있다.
+    if let Some(watcher) = state.watcher.get() {
+        watcher.unpark();
+    }
+    persist_off_thread(app.clone()).await
+}
+
+/// 끝난 타이머를 다음 단계로 넘기며 알람을 울리고, 다음 알람까지 남은 시간을 돌려준다.
+/// 위젯이 숨겨져 페이지가 없어도 울리도록 모든 타이머의 알람을 여기서 맡는다.
+pub fn ring_timers(app: &AppHandle) -> Option<Duration> {
+    /// 두 시계의 눈금 차이는 이보다 훨씬 작다. 이만큼 어긋나면 시계가 고쳐진 것이다.
+    const CORRECTION_MS: i64 = 1000;
+    let state = app.state::<AppState>();
+    let (mut changed, mut sound, mut next) = (false, false, None);
+    {
+        let mut config = state.config.lock().unwrap();
+        let corrected = sync_timers(&state, &mut config).abs() >= CORRECTION_MS;
+        let now = timer::now();
+        for w in &mut config.widgets {
+            if let Some(loud) = timer::advance(w, now) {
+                changed = true;
+                sound |= loud;
+            }
+            if let Some(end) = timer::end_at(w) {
+                // 앱이 갑자기 꺼져도 고쳐진 시계에 맞는 종료 시각이 남아 있게 한다.
+                changed |= corrected;
+                let left = (end - now).max(0) as u64;
+                next = Some(next.map_or(left, |soonest: u64| soonest.min(left)));
+            }
+        }
+    }
+    if sound {
+        timer::ring();
+    }
+    if changed {
+        if let Err(e) = persist(app) {
+            eprintln!("타이머를 저장하지 못했습니다: {e}");
+        }
+    }
+    next.map(Duration::from_millis)
+}
+
+/// 위젯 페이지가 열릴 때마다 더 큰 번호를 받는다. 앱이 끝나는 중이면 새로 열린 페이지도 잠근다.
+#[tauri::command]
+pub fn open_page(app: AppHandle, window: WebviewWindow) -> u32 {
+    static PAGE: AtomicU32 = AtomicU32::new(1);
+    // 잠그고 푸는 순서가 바뀌지 않게, 페이지에 보낼 때까지 closing을 잡고 있는다.
+    let state = app.state::<AppState>();
+    let closing = state.closing.lock().unwrap();
+    if *closing {
+        let _ = window.eval("document.body.inert=true");
+    }
+    PAGE.fetch_add(1, Ordering::SeqCst)
+}
+
+/// 위젯 페이지가 남은 내용을 모두 저장했는지 알린다.
+#[tauri::command]
+pub fn edits_flushed(app: AppHandle, window: WebviewWindow, token: u32, saved: bool) {
+    if let Some(done) = app.state::<AppState>().flushes.lock().unwrap().get(&token) {
+        let _ = done.send((window.label().to_string(), saved));
+    }
+}
+
+/// 열려 있는 위젯을 잠그고 남은 내용을 저장하게 한 뒤, 모두 답할 때까지 기다린다.
+/// 저장하지 못했거나 답하지 않는 위젯이 있으면 오류다.
+/// 페이지와 명령이 메인 스레드를 거치므로 메인 스레드에서 부르면 안 된다.
+fn flush_edits(app: &AppHandle) -> Result<(), String> {
+    /// Windows가 창을 '응답 없음'으로 보는 시간(HungAppTimeout 기본값)과 같다. 이만큼 답이 없는 페이지는 멈춘 것으로 본다.
+    const HUNG_AFTER: Duration = Duration::from_secs(5);
+    static TOKEN: AtomicU32 = AtomicU32::new(0);
+
+    let state = app.state::<AppState>();
+    let token = TOKEN.fetch_add(1, Ordering::SeqCst);
+    let (done, answers) = mpsc::channel();
+    state.flushes.lock().unwrap().insert(token, done.clone());
+    let widgets = state.config.lock().unwrap().widgets.clone();
+    let mut waiting = HashSet::new();
+    for w in widgets.iter().filter(|w| w.kind != WidgetKind::Web) {
+        let label = widget_label(&w.id);
+        let Some(win) = app.get_webview_window(&label) else {
+            continue;
+        };
+        waiting.insert(label.clone());
+        let (answer, page) = (done.clone(), label.clone());
+        let script = format!("window.__deskwidgetFlush?(window.__deskwidgetFlush({token}),'asked'):'unopened'");
+        let asked = win.eval_with_callback(script, move |result| match result.as_str() {
+            "\"asked\"" => {}
+            // 아직 다 열리지 않은 페이지에는 고친 내용이 없다.
+            "\"unopened\"" => drop(answer.send((page.clone(), true))),
+            _ => drop(answer.send((page.clone(), false))),
+        });
+        if asked.is_err() {
+            let _ = done.send((label, false));
+        }
+    }
+    let unsaved = wait_for_answers(&answers, waiting, HUNG_AFTER);
+    state.flushes.lock().unwrap().remove(&token);
+    if unsaved.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> =
+        widgets.iter().filter(|w| unsaved.contains(&widget_label(&w.id))).map(|w| w.name.as_str()).collect();
+    Err(format!("저장하지 못했거나 응답하지 않는 위젯: {}", names.join(", ")))
+}
+
+/// 모두 답하거나, 전부 합쳐 `limit`이 지날 때까지 기다린다. 저장하지 못했다고 답했거나 답하지 않은 쪽을 돌려준다.
+fn wait_for_answers(
+    answers: &mpsc::Receiver<(String, bool)>,
+    mut waiting: HashSet<String>,
+    limit: Duration,
+) -> HashSet<String> {
+    let deadline = Instant::now() + limit;
+    let mut unsaved = HashSet::new();
+    while !waiting.is_empty() {
+        let Ok((label, saved)) = answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+            break;
+        };
+        if waiting.remove(&label) && !saved {
+            unsaved.insert(label);
+        }
+    }
+    unsaved.extend(waiting);
+    unsaved
+}
+
+/// 앱을 끝내거나 업데이트를 설치하는 동안. 위젯은 마지막 저장 뒤에 더 고칠 수 없게 잠기고, 끝내지 않아 이 값이 버려지면 풀린다.
+pub struct Closing(AppHandle);
+
+impl Closing {
+    /// 이미 끝내는 중이면 None.
+    pub fn begin(app: &AppHandle) -> Option<Self> {
+        let already = std::mem::replace(&mut *app.state::<AppState>().closing.lock().unwrap(), true);
+        (!already).then(|| Self(app.clone()))
+    }
+
+    /// 위젯에 입력 중이던 내용까지 디스크에 저장한다. 하나라도 저장하지 못했으면 오류다.
+    pub async fn save(&self) -> Result<(), String> {
+        let app = self.0.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            // 일부 위젯이 실패해도 나머지는 저장한다.
+            let flushed = flush_edits(&app);
+            persist(&app)?;
+            flushed
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let app = &self.0;
+        let state = app.state::<AppState>();
+        let widgets = state.config.lock().unwrap().widgets.clone();
+        let mut closing = state.closing.lock().unwrap();
+        *closing = false;
+        for w in widgets.iter().filter(|w| w.kind != WidgetKind::Web) {
+            if let Some(win) = app.get_webview_window(&widget_label(&w.id)) {
+                let _ = win.eval("document.body.inert=false");
+            }
+        }
+        drop(closing);
+        // 잠긴 동안 끌어도 반영하지 않았으므로, 편집 테두리를 위젯 자리로 되돌린다.
+        for w in &widgets {
+            place_overlay(app, w);
+        }
+    }
+}
+
+/// 설정을 온전히 읽지 못했을 때 설정창에 보일 내용.
+#[tauri::command]
+pub fn get_recovery(app: AppHandle) -> Option<Recovery> {
+    app.state::<AppState>().recovery.lock().unwrap().clone()
+}
+
+/// 주인이 알림을 봤다. 원본을 아직 따로 남기지 못했으면 저장이 막혀 있으므로 지우지 않는다.
+#[tauri::command]
+pub fn dismiss_recovery(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut recovery = state.recovery.lock().unwrap();
+    if recovery.as_ref().is_some_and(|r| !r.unpreserved) {
+        config::clear_notice(&app)?;
+        *recovery = None;
+    }
+    Ok(())
 }
 
 /// 슬라이드쇼 위젯: 폴더 안의 사진 파일 경로를 이름순으로 돌려준다.
@@ -1210,4 +1587,141 @@ pub fn toggle_click_through_all(app: &AppHandle) {
         eprintln!("클릭 통과 설정을 저장하지 못했습니다: {e}");
     }
     notify_changed(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn widget(id: &str, kind: &str, source: &str, data: Value) -> Widget {
+        serde_json::from_value(json!({
+            "id": id, "name": id, "kind": kind, "source": source,
+            "x": 10, "y": 20, "width": 300, "height": 200, "opacity": 1.0,
+            "layer": "desktop", "locked": false, "clickThrough": false, "visible": true,
+            "radius": 24, "options": { "hideDone": false }, "data": data
+        }))
+        .unwrap()
+    }
+
+    fn config(widgets: Vec<Widget>) -> Mutex<Config> {
+        Mutex::new(Config { widgets, autostart_initialized: true })
+    }
+
+    fn patch(value: Value) -> WidgetPatch {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_settings_change_touches_only_the_changed_fields() {
+        let config = config(vec![
+            widget("memo", "memo", "새 메모", Value::Null),
+            widget("todo", "todo", "", json!({ "items": [{ "text": "우유", "done": true }] })),
+        ]);
+        // 설정창이 옛 내용이나 바꿀 수 없는 값을 함께 보내도 반영하지 않는다.
+        let stale = json!({ "opacity": 0.5, "source": "옛 메모", "data": null, "x": 999, "kind": "web" });
+        let (old, new) = patch_widget(&config, "memo", patch(stale)).unwrap();
+        assert_eq!((old.opacity, new.opacity), (1.0, 0.5));
+        patch_widget(&config, "todo", patch(json!({ "options": { "hideDone": true }, "data": null }))).unwrap();
+
+        let widgets = &config.lock().unwrap().widgets;
+        let (memo, todo) = (&widgets[0], &widgets[1]);
+        assert_eq!((memo.source.as_str(), memo.kind, memo.x, memo.radius), ("새 메모", WidgetKind::Memo, 10, 24));
+        assert_eq!(todo.data["items"][0]["text"], "우유");
+        assert_eq!(todo.options["hideDone"], true);
+        assert_eq!(todo.opacity, 1.0);
+    }
+
+    #[test]
+    fn edits_arriving_during_settings_changes_are_never_lost() {
+        let config = config(vec![widget("a", "memo", "", json!(0))]);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 0..2000 {
+                    patch_widget(&config, "a", patch(json!({ "radius": n }))).unwrap();
+                }
+            });
+            for n in 0..2000 {
+                {
+                    let w = &mut config.lock().unwrap().widgets[0];
+                    w.source = n.to_string();
+                    w.data = json!(n);
+                }
+                std::thread::yield_now();
+                let w = &config.lock().unwrap().widgets[0];
+                assert_eq!((w.source.as_str(), &w.data), (n.to_string().as_str(), &json!(n)));
+            }
+        });
+        assert_eq!(config.lock().unwrap().widgets[0].radius, 1999);
+    }
+
+    #[test]
+    fn patched_values_stay_in_range_and_unknown_widgets_are_reported() {
+        let config = config(vec![widget("a", "web", "https://example.com", Value::Null)]);
+        let extreme = json!({ "opacity": 0, "zoom": 9, "offsetX": -5, "slideSeconds": 0 });
+        let (_, w) = patch_widget(&config, "a", patch(extreme)).unwrap();
+        assert_eq!((w.opacity, w.zoom, w.offset_x, w.slide_seconds), (0.1, 3.0, 0, 1));
+        assert!(patch_widget(&config, "gone", WidgetPatch::default()).is_none());
+    }
+
+    #[test]
+    fn web_widgets_only_go_to_http_https_or_their_own_saved_file() {
+        let go = |url: &str, saved: &str| may_navigate(&Url::parse(url).unwrap(), saved);
+        for url in ["https://example.com/a", "http://192.168.0.2:8080", "about:blank"] {
+            assert!(go(url, "https://example.com"), "{url}");
+        }
+        for url in ["file:///C:/a.html", "ms-msdt:/id", "javascript:alert(1)", "data:text/html,x", "ftp://example.com/", "edge://settings"] {
+            assert!(!go(url, "https://example.com"), "{url}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_saved_local_file_still_opens_but_no_other_file_does() {
+        let go = |url: &str, saved: &str| may_navigate(&Url::parse(url).unwrap(), saved);
+        let saved = "file:///c:/내 문서/시간표 [1].html";
+        assert!(go("file:///C:/%EB%82%B4%20%EB%AC%B8%EC%84%9C/%EC%8B%9C%EA%B0%84%ED%91%9C%20[1].html#top", saved));
+        assert!(go("file:///C:/a.html", "file://C:/a.html"));
+        assert!(go("file://nas/share/a.html", "file://nas/share/a.html"));
+        assert!(!go("file:///C:/Windows/win.ini", saved));
+        assert!(go("https://example.com", saved));
+    }
+
+    #[test]
+    fn a_hung_widget_does_not_hold_up_the_exit() {
+        let labels = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<HashSet<_>>();
+        let (done, answers) = mpsc::channel();
+        done.send(("widget-a".to_string(), true)).unwrap();
+        let unsaved = wait_for_answers(&answers, labels(&["widget-a", "widget-b"]), Duration::from_millis(50));
+        assert_eq!(unsaved, labels(&["widget-b"]));
+
+        done.send(("widget-b".to_string(), true)).unwrap();
+        assert!(wait_for_answers(&answers, labels(&["widget-b"]), Duration::from_secs(60)).is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_is_not_taken_for_success() {
+        let (done, answers) = mpsc::channel();
+        done.send(("widget-a".to_string(), false)).unwrap();
+        done.send(("widget-b".to_string(), true)).unwrap();
+        let waiting = HashSet::from(["widget-a".to_string(), "widget-b".to_string()]);
+        let unsaved = wait_for_answers(&answers, waiting, Duration::from_secs(60));
+        assert_eq!(unsaved, HashSet::from(["widget-a".to_string()]));
+    }
+
+    #[test]
+    fn an_older_write_never_lands_on_a_newer_one() {
+        let mut config = config(vec![widget("a", "memo", "", Value::Null)]).into_inner().unwrap();
+        let mut writes = HashMap::new();
+        let mut write = |order, text: &str| {
+            store_in_order(&mut config, &mut writes, "a", order, |w| w.source = text.to_string());
+            config.widgets[0].source.clone()
+        };
+        assert_eq!(write((1, 2), "새 글"), "새 글");
+        assert_eq!(write((1, 1), "옛 글"), "새 글");
+        // 새로 고친 페이지는 저장 번호를 처음부터 센다.
+        assert_eq!(write((2, 1), "새 페이지"), "새 페이지");
+        assert_eq!(write((1, 3), "앞 페이지"), "새 페이지");
+        assert!(store_in_order(&mut config, &mut writes, "gone", (9, 9), |_| ()).is_none());
+    }
 }

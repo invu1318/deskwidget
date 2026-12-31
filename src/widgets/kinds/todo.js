@@ -101,6 +101,14 @@ export default {
       edit.select();
     }
 
+    function toggle(item) {
+      clearPending(item);
+      if (!items.includes(item)) return;
+      item.done = !item.done;
+      save();
+      if (!editingItem) draw();
+    }
+
     function draw() {
       const prevScroll = list.scrollTop;
       const left = items.filter((i) => !i.done).length;
@@ -149,22 +157,12 @@ export default {
           del.className = 'del';
           del.textContent = '×';
           del.setAttribute('aria-label', `${item.text} 삭제`);
-          const toggle = () => {
-            clearPending(item);
-            if (!items.includes(item)) return;
-            item.done = !item.done;
-            save();
-            if (!editingItem) draw();
-          };
-          box.onclick = toggle;
+          box.onclick = () => toggle(item);
           text.onclick = () => {
             clearPending(item);
             pendingClicks.set(
               item,
-              setTimeout(() => {
-                pendingClicks.delete(item);
-                toggle();
-              }, 220),
+              setTimeout(() => toggle(item), 220),
             );
           };
           text.ondblclick = () => {
@@ -201,10 +199,13 @@ export default {
       list.scrollTop = list.scrollHeight;
     });
 
-    draw();
-    return () => {
-      for (const t of pendingClicks.values()) clearTimeout(t);
-      pendingClicks.clear();
+    // 더블클릭인지 기다리던 클릭은 버리지 않고 바로 반영한다.
+    const settleClicks = () => {
+      for (const item of [...pendingClicks.keys()]) toggle(item);
     };
+    ctx.onFlush(settleClicks);
+
+    draw();
+    return settleClicks;
   },
 };

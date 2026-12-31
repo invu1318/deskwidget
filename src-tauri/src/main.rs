@@ -12,15 +12,18 @@ mod news;
 mod recentfiles;
 mod recyclebin;
 mod system_stats;
+mod timer;
 mod units;
 mod updater;
 mod volume;
 mod widgets;
 
+use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use widgets::AppState;
 
@@ -31,6 +34,30 @@ fn run_detached(app: &AppHandle, action: impl FnOnce(&AppHandle) -> Result<(), S
         if let Err(e) = action(&app) {
             eprintln!("동작을 끝내지 못했습니다: {e}");
         }
+    });
+}
+
+/// 입력 중이던 내용까지 저장한 뒤 끝낸다. 저장하지 못하면 그대로 끝낼지 물어본다.
+/// 위젯 페이지의 답은 메인 스레드를 거쳐 오므로, 트레이 콜백에서 기다리지 않고 밖에서 기다린다.
+fn save_and_exit(app: AppHandle) {
+    let Some(closing) = widgets::Closing::begin(&app) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = closing.save().await {
+            let question = app
+                .dialog()
+                .message(format!("마지막 변경 내용을 저장하지 못했습니다. 지금 종료하면 사라질 수 있습니다.\n\n{e}"))
+                .title("DeskWidget 종료")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom("종료".into(), "취소".into()));
+            if !menu::ask(question).await {
+                return;
+            }
+        }
+        app.exit(0);
+        // 프로세스가 끝날 때까지 위젯을 잠가 둔다.
+        std::mem::forget(closing);
     });
 }
 
@@ -67,10 +94,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 Ok(())
             }),
             "update" => updater::check(app.clone(), true),
-            "quit" => {
-                let _ = widgets::persist(app);
-                app.exit(0);
-            }
+            "quit" => save_and_exit(app.clone()),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -107,6 +131,10 @@ fn main() {
             widgets::set_media_ratio,
             widgets::set_memo_text,
             widgets::set_widget_data,
+            widgets::open_page,
+            widgets::edits_flushed,
+            widgets::get_recovery,
+            widgets::dismiss_recovery,
             widgets::list_slides,
             widgets::get_edit_mode,
             widgets::set_edit_mode,
@@ -135,6 +163,7 @@ fn main() {
                 let _ = handle.autolaunch().enable();
                 loaded.config.autostart_initialized = true;
             }
+            let recovered = loaded.recovery.is_some();
             app.manage(AppState::new(loaded));
             if first_run {
                 let _ = widgets::persist(&handle);
@@ -144,6 +173,10 @@ fn main() {
             backdrop::watch(move || widgets::refresh_backdrops(&refresher));
             // 위젯이 없어도 설정창을 띄우지 않고 트레이에서만 시작한다.
             widgets::restore_all(&handle);
+            // 설정을 온전히 읽지 못했으면, 빈 바탕화면만 보고 까닭을 모르는 일이 없게 설정창에서 바로 알린다.
+            if recovered {
+                run_detached(&handle, widgets::open_settings);
+            }
             let pinner = handle.clone();
             desktop::watch_explorer(move || widgets::repin_all(&pinner));
 
@@ -166,14 +199,21 @@ fn main() {
                 }
             }
 
-            // 전체화면 앱이 뜨고 사라질 때 위젯 페이지에 알려 재생을 멈추거나 잇게 한다.
-            let watcher = handle.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                // 보이는 위젯이 없으면 멈출 것도 없으므로 Windows에 묻지 않는다.
-                let paused = widgets::any_showing(&watcher) && desktop::fullscreen_active();
-                widgets::set_fullscreen_paused(&watcher, paused);
+            // 전체화면 앱이 뜨고 사라질 때 위젯 페이지에 알려 재생을 멈추거나 잇게 하고, 타이머 알람을 울린다.
+            // 알람이 더 이르면 그때까지만 쉬고, 타이머가 바뀌면 중간에 깨어난다.
+            const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+            let watched = handle.clone();
+            let watcher = std::thread::spawn(move || {
+                let mut wait = WATCH_INTERVAL;
+                loop {
+                    std::thread::park_timeout(wait);
+                    // 보이는 위젯이 없으면 멈출 것도 없으므로 Windows에 묻지 않는다.
+                    let paused = widgets::any_showing(&watched) && desktop::fullscreen_active();
+                    widgets::set_fullscreen_paused(&watched, paused);
+                    wait = widgets::ring_timers(&watched).unwrap_or(WATCH_INTERVAL).min(WATCH_INTERVAL);
+                }
             });
+            let _ = handle.state::<AppState>().watcher.set(watcher.thread().clone());
             // 개발 빌드는 정식 버전으로 덮어쓰지 않도록 시작 시 확인을 건너뛴다.
             if !cfg!(debug_assertions) {
                 updater::check(handle.clone(), false);
